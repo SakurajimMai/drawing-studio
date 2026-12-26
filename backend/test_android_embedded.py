@@ -143,6 +143,54 @@ print('EMBEDDED_THREAD_SERVER_OK')
             self.assertEqual(res.returncode, 0, msg=res.stdout + '\n' + res.stderr)
             self.assertIn('EMBEDDED_THREAD_SERVER_OK', res.stdout)
 
+    def test_prepare_embedded_assets_stages_modular_subpackages(self):
+        import shutil
+        import subprocess
+        dist_index = REPO_ROOT / 'web' / 'dist' / 'index.html'
+        created_stub = False
+        if not dist_index.is_file():
+            dist_index.parent.mkdir(parents=True, exist_ok=True)
+            dist_index.write_text('<!doctype html><title>Stub</title>', encoding='utf-8')
+            created_stub = True
+        staged_backend = ANDROID_PY_DIR / 'backend'
+        staged_colab = ANDROID_PY_DIR / 'colab'
+        staged_assets = REPO_ROOT / 'android' / 'app' / 'src' / 'main' / 'assets' / 'studio'
+        try:
+            res = subprocess.run(
+                ['bash', str(REPO_ROOT / 'android' / 'prepare-embedded-assets.sh')],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stdout + '\n' + res.stderr)
+            for subpkg in ('routers', 'workflow_engine', 'studio_engine'):
+                self.assertTrue((staged_backend / subpkg / '__init__.py').is_file(), f'Missing staged {subpkg}')
+            self.assertEqual(list(staged_backend.rglob('test_*.py')), [])
+            # Verify staged ANDROID_PY_DIR imports backend.main in isolation WITHOUT REPO_ROOT on sys.path
+            iso = subprocess.run(
+                [sys.executable, '-S', '-c', (
+                    f"import site; site.main(); import os, sys, tempfile; "
+                    f"os.environ['DRAWING_DATA'] = tempfile.mkdtemp(prefix='ds-and-stage-'); "
+                    f"sys.path = [p for p in sys.path if p != {str(REPO_ROOT)!r}]; "
+                    f"sys.path.insert(0, {str(ANDROID_PY_DIR)!r}); "
+                    f"import backend.main as m; "
+                    f"assert str(m.__file__).startswith({str(staged_backend)!r}), m.__file__; "
+                    f"print('STAGED_IMPORT_OK')"
+                )],
+                cwd=tempfile.gettempdir(),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(iso.returncode, 0, msg=iso.stdout + '\n' + iso.stderr)
+            self.assertIn('STAGED_IMPORT_OK', iso.stdout)
+        finally:
+            shutil.rmtree(staged_backend, ignore_errors=True)
+            shutil.rmtree(staged_colab, ignore_errors=True)
+            shutil.rmtree(staged_assets, ignore_errors=True)
+            if created_stub:
+                dist_index.unlink(missing_ok=True)
+
 
 if __name__ == '__main__':
     unittest.main()

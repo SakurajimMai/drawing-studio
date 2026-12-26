@@ -7,8 +7,15 @@ DIR="$BACKUP_ROOT/drawing-studio-$STAMP"
 mkdir -p "$DIR/workflows"
 chmod 700 "$DIR"
 cp -a "$STUDIO_DIR/compose.yaml" "$DIR/compose.yaml"
-[ -f "$STUDIO_DIR/data/runtime.json" ] && cp -a "$STUDIO_DIR/data/runtime.json" "$DIR/runtime.json" || true
-[ -d "$STUDIO_DIR/data/workflows" ] && cp -a "$STUDIO_DIR/data/workflows/." "$DIR/workflows/" || true
+for state_file in runtime.json llm_runtime.json llm_config.json cu_ledger.json; do
+  [ -f "$STUDIO_DIR/data/$state_file" ] && cp -a "$STUDIO_DIR/data/$state_file" "$DIR/$state_file" || true
+done
+for sub_dir in workflows extensions plugins; do
+  if [ -d "$STUDIO_DIR/data/$sub_dir" ]; then
+    mkdir -p "$DIR/$sub_dir"
+    cp -a "$STUDIO_DIR/data/$sub_dir/." "$DIR/$sub_dir/"
+  fi
+done
 # Online sqlite backup (container is running; do not copy wal hot)
 python3 - << PY
 import sqlite3, sys
@@ -26,5 +33,9 @@ if row[0] != "ok":
 print("rows", {k: n for k,n in con.execute("SELECT kind, count(*) FROM records GROUP BY kind")})
 PY
 # Record current image/compose for rollback
-{ echo "stamp=$STAMP"; echo "dir=$DIR"; docker inspect drawing-studio --format 'image={{.Config.Image}} id={{.Image}} status={{.State.Status}}' 2>/dev/null || true; cat "$STUDIO_DIR/compose.yaml"; } > "$DIR/live-state.txt"
+CONTAINER_NAME="drawing-studio"
+if ! docker inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+  CONTAINER_NAME="$(basename "$STUDIO_DIR")-drawing-studio-1"
+fi
+{ echo "stamp=$STAMP"; echo "dir=$DIR"; docker inspect "$CONTAINER_NAME" --format 'image={{.Config.Image}} id={{.Image}} status={{.State.Status}}' 2>/dev/null || true; cat "$STUDIO_DIR/compose.yaml"; } > "$DIR/live-state.txt"
 echo "$DIR"

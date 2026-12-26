@@ -347,8 +347,10 @@ class OAuthFlowManager:
         shared_parent = self._shared_client_path().parent
         dirs.append(shared_parent)
         root_dir = Path(os.environ.get('DRAWING_ROOT') or ROOT).expanduser()
-        if root_dir not in dirs:
-            dirs.append(root_dir)
+        data_dir = Path(os.environ.get('DRAWING_DATA') or (root_dir / 'data')).expanduser()
+        for extra in (data_dir, root_dir):
+            if extra not in dirs:
+                dirs.append(extra)
         for folder in dirs:
             try:
                 if not folder.is_dir():

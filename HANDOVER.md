@@ -115,7 +115,7 @@
 ### 2.3 模型与工作流管理（`web/src/pages/Models.jsx` + `backend/workflows.py`）
 
 1. **Drive 模型扫描与元信息编辑**：
-   - `POST /api/models/scan` 扫描 Drive `DrawingStudio/models/<kind>/` 目录（支持 14 种标准目录：`checkpoints`、`loras`、`vae`、`embeddings`、`controlnet`、`upscale_models`、`diffusion_models`、`text_encoders`、`clip`、`clip_vision`、`seedvr2`、`latent_upscale_models`、`vfi_models`、`llms`），保留本地收藏、标签、家族（`family`）、触发词与备注。
+   - `POST /api/models/scan` 扫描 Drive `DrawingStudio/models/<kind>/` 目录（支持 14 种标准目录：`checkpoints`、`loras`、`vae`、`embeddings`、`controlnet`、`upscale_models`、`diffusion_models`、`text_encoders`、`clip`、`clip_vision`、`seedvr2`、`latent_upscale_models`、`vfi_models`、`llm`），保留本地收藏、标签、家族（`family`）、触发词与备注。
 2. **模型按需同步与断点续传**：
    - 同步通过 Colab Jupyter 控制通道在 GPU 内核侧直接向 Google Drive 下载，采用 `asyncio.Semaphore(2)` 限制并发数；写入 `.part` 临时文件并校验 MD5/字节数，取消时保留 `.part` 以备续传。
    - 在提交任务时，后端读取 ComfyUI `/object_info` 检查所有加载器声明的模型文件是否已在 GPU 就绪，仅同步缺失模型。
@@ -197,8 +197,8 @@
 | [web/src/pages/Models.jsx](./web/src/pages/Models.jsx) | 模型检索、家族/状态筛选、GPU 同步/批量同步/取消/清缓存、工作流管理与编辑器 |
 | [web/src/pages/Gallery.jsx](./web/src/pages/Gallery.jsx) | 项目文件夹侧栏/筛选、分页图库、详情弹窗（缩略图→高清预览→全屏原图）、批量操作、导入与视频拼接弹窗 |
 | [web/src/pages/Machine.jsx](./web/src/pages/Machine.jsx) | GPU 选择与开机/关机/重启/重置控制、CU 配额与显存进度、未授权快捷跳转与运行时日志 |
-| [web/src/pages/Settings.jsx](./web/src/pages/Settings.jsx) | 主题切换、内嵌 Colab/Drive OAuth 授权面板、Drive 根目录与自动瘦身、并发数、API Key 与密码修改 |
-| [web/src/components/OAuthPanel.jsx](./web/src/components/OAuthPanel.jsx) | Google Colab & Drive 独立授权向导面板（PKCE 手动授权 / Web 回调 / JSON 导入 / 连通性测试 / 解绑） |
+| [web/src/pages/Settings.jsx](./web/src/pages/Settings.jsx) | 主题切换、内嵌 Colab/Drive OAuth 授权面板、Civitai/HF Token 管理、Drive 根目录与自动瘦身、并发数、API Key 与交互式 `cURL` / `Python` API 调用示例生成器、密码修改 |
+| [web/src/components/OAuthPanel.jsx](./web/src/components/OAuthPanel.jsx) | Google Colab & Drive 极简一键授权向导面板（全局共享客户端、`127.0.0.1` 自动回环回调、流状态轮询、远程剪贴板绑定、Device Flow、`drive.file` 权限模式、JSON 导入与连通性测试） |
 | [web/src/oauthHelpers.js](./web/src/oauthHelpers.js) | GCP `client_secret*.json` 与已有凭据 JSON 解析校验辅助 |
 | [web/src/machineState.js](./web/src/machineState.js) | 运行时状态判定与前端展示语义映射（`v1.0.42` 新增） |
 | [web/src/mossLayout.js](./web/src/mossLayout.js) | MOSS 坐标排版预设、16 倍数吸附、编译/反编译、缩放与冲突负向词清理 |
@@ -206,7 +206,7 @@
 | [web/src/promptBatchParams.js](./web/src/promptBatchParams.js) | 批量参数合并、MOSS Base/SFT 检测与参数警报规则 |
 | [web/src/h3Video.js](./web/src/h3Video.js) | H3 视频模式识别、分辨率与帧率选项及提交载荷构建 |
 | [ops/import_workflows.py](./ops/import_workflows.py) | 无第三方依赖的公开工作流批量导入脚本（支持 `--dry-run`） |
-| [ops/download_models.py](./ops/download_models.py) & [ops/deploy_llm.py](./ops/deploy_llm.py) | 无第三方依赖的终端 CLI：批量下载模型到 Drive（支持工作流缺模/Pack/HF-Mirror）、一键部署 LLM 并校验 `/v1/chat/completions` |
+| [ops/download_models.py](./ops/download_models.py) & [ops/deploy_llm.py](./ops/deploy_llm.py) | 无第三方依赖的终端 CLI：批量下载模型到 Drive（支持 `--civitai` 链接/ID/AIR 解析直拉、工作流缺模、Pack 与 HF-Mirror）、一键部署 LLM 并校验 `/v1/chat/completions` |
 | [ops/register_h3_ab.py](./ops/register_h3_ab.py) | 专项注册 H3 工作流并核对缺失 FL2VA 模型的脚本 |
 | [ops/install_frame_interpolation.py](./ops/install_frame_interpolation.py) | 在就绪 GPU 上在线安装 `ComfyUI-Frame-Interpolation` 并重启 ComfyUI |
 | [ops/h3_gpu_control.py](./ops/h3_gpu_control.py) | 容器内通过 stdin 向运行中 Colab GPU 内核发送受控诊断代码 |
@@ -304,7 +304,7 @@ STUDIO_DIR=/opt/drawing-studio bash ops/backup.sh
    - 先运行 `ops/backup.sh` 完成在线备份。
    - 执行 `docker compose build && docker compose up -d`。
 3. **上线后验收**：
-   - 验证 `GET /api/health` 返回 `{"ok": true, "version": "1.1.1"}`。
+   - 验证 `GET /api/health` 返回 `{"ok": true, "version": "1.1.2"}`。
    - 验证登录态、`/api/runtime` 状态接管、`GET /api/gallery?page=1&limit=12` 列表及视频播放（206 Range）。
 4. **回滚方法**：
    - 若需回滚，先在无活跃任务时停止容器，切回旧镜像版本并恢复升级前备份的 `data/` 与 `compose.yaml`，再启动容器。

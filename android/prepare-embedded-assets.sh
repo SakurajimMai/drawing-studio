@@ -11,18 +11,19 @@ if [ ! -f "$ROOT_DIR/web/dist/index.html" ]; then
   exit 1
 fi
 
-rm -rf "$ASSETS_DIR"
+rm -rf "$ASSETS_DIR" "$PY_DIR/backend" "$PY_DIR/colab"
 mkdir -p "$PY_DIR/backend" "$PY_DIR/colab" "$ASSETS_DIR/web/dist" "$ASSETS_DIR/workflows"
-rm -f "$PY_DIR/backend"/*.py "$PY_DIR/colab"/*.py
 
-# Copy backend modules (exclude unit tests and pycache)
-for f in "$ROOT_DIR"/backend/*.py; do
+# Copy backend modules and domain subpackages (routers, workflow_engine, studio_engine), excluding unit tests and pycache
+while IFS= read -r -d '' f; do
+  rel="${f#"$ROOT_DIR/backend/"}"
   base="$(basename "$f")"
   case "$base" in
     test_*.py) continue ;;
   esac
-  cp "$f" "$PY_DIR/backend/$base"
-done
+  mkdir -p "$PY_DIR/backend/$(dirname "$rel")"
+  cp "$f" "$PY_DIR/backend/$rel"
+done < <(find "$ROOT_DIR/backend" -type f -name '*.py' -not -path '*/__pycache__/*' -print0)
 
 # Copy Colab bootstrap scripts needed by backend/runtime.py and backend/llm_runtime.py
 for cf in "$ROOT_DIR"/colab/*.py; do
@@ -37,6 +38,6 @@ for wf in "$ROOT_DIR"/workflows/*.json; do
 done
 
 echo "[OK] Staged embedded Android assets:"
-echo "  Python backend files : $(ls -1 "$PY_DIR/backend" | wc -l)"
+echo "  Python backend files : $(find "$PY_DIR/backend" -type f -name '*.py' | wc -l)"
 echo "  Workflows JSON files : $(ls -1 "$ASSETS_DIR/workflows" | wc -l)"
 echo "  Frontend dist index  : $(ls -lh "$ASSETS_DIR/web/dist/index.html")"

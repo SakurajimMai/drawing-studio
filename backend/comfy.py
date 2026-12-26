@@ -494,11 +494,29 @@ def _read_snapshot(entry):
 entry = _jobs.get(d['path'])
 if d.get('action') == 'start':
     fingerprint = {k:d.get(k) for k in ('file_id','size','modified_at','md5')}
-    if entry and entry['proc'].poll() is None:
+    prev_snap = _read_snapshot(entry) if entry else None
+    prev_terminal = bool(
+        entry and (
+            entry['cancel_file'].exists()
+            or (prev_snap and prev_snap.get('stage') in ('cancelled', 'error', 'ready'))
+        )
+    )
+    if entry and entry['proc'].poll() is None and not prev_terminal:
         # Idempotently attach to an already-running subprocess on retry.
         if entry['fingerprint'] != fingerprint:
             raise RuntimeError('该模型路径有未结束的下载，请等待结束后重试')
     else:
+        if entry and entry['proc'].poll() is None:
+            # Wait briefly for cancelled/terminal subprocess to finish closing .part and exit.
+            try:
+                entry['proc'].wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    entry['proc'].kill()
+                    entry['proc'].wait(timeout=2)
+                except OSError:
+                    pass
+            _read_snapshot(entry)
         jid = d['job_id']
         init_prog = {'stage':'preparing','filename':d['relative'].rsplit('/',1)[-1],
                      'downloaded_bytes':0,'total_bytes':int(d.get('size') or 0),'error':None}

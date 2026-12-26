@@ -9,6 +9,7 @@
 **简体中文** · [English](./README_EN.md)
 
 [![Repository](https://img.shields.io/badge/GitHub-SakurajimMai%2Fdrawing--studio-6366f1?style=flat-square&logo=github)](https://github.com/SakurajimMai/drawing-studio)
+[![Live Preview](https://img.shields.io/badge/Demo-%E5%9C%A8%E7%BA%BF%E5%89%8D%E7%AB%AF%E9%A2%84%E8%A7%88-14b8a6.svg?style=flat-square)](https://sakurajimmai.github.io/drawing-studio/)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](./LICENSE)
 [![Workflows](https://img.shields.io/badge/Workflows-45_Built--in_(37_JSON_%2B_8_Native)-0ea5e9.svg?style=flat-square)](#进阶参考与技术细节)
 [![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#快速部署)
@@ -17,11 +18,11 @@
 
 <br />
 
-<a href="https://github.com/SakurajimMai/drawing-studio">
+<a href="https://sakurajimmai.github.io/drawing-studio/">
   <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio 绘图工作台（深色桌面版）" width="100%" />
 </a>
 
-> **内置零依赖交互前端 Demo 模式**（`npm run build:demo`）— 纯浏览器本地模拟，**零算力消耗**，开箱体验 **6 大工作台**、**45 个内置工作流**、**四阶段创作工坊**、**Civitai 在线拉取**、**一键 OAuth 向导**与 **LLM Studio**。
+> **[体验在线交互前端 Demo（GitHub Pages）](https://sakurajimmai.github.io/drawing-studio/)**（或本地 `npm run build:demo`）— 纯浏览器本地模拟，**零算力消耗**，开箱体验 **6 大工作台**、**45 个内置工作流**、**四阶段创作工坊**、**Civitai 在线拉取**、**一键 OAuth 向导**与 **LLM Studio**。
 
 </div>
 

@@ -402,6 +402,30 @@ class OAuthFlowManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(st_auto['colab']['can_one_click'])
             self.assertNotIn('auto-sec-never-leak', json.dumps(st_auto))
 
+            # Auto-discovered client_secret*.json in DRAWING_DATA directory when credential dir has none
+            auto_file.unlink()
+            data_sub = self.root / 'data_only_dir'
+            data_sub.mkdir(parents=True, exist_ok=True)
+            (data_sub / 'client_secret_data_dir.json').write_text(json.dumps({
+                'installed': {
+                    'client_id': 'data-dir-cid-654321.apps.googleusercontent.com',
+                    'client_secret': 'data-dir-sec-never-leak',
+                }
+            }), encoding='utf-8')
+            old_data_env = os.environ.get('DRAWING_DATA')
+            os.environ['DRAWING_DATA'] = str(data_sub)
+            try:
+                st_data_auto = mgr.all_status()
+                self.assertTrue(st_data_auto['shared_client']['configured'])
+                self.assertEqual(st_data_auto['shared_client']['source'], 'auto_file')
+                self.assertIn('data-dir', st_data_auto['shared_client']['client_id_preview'])
+                self.assertNotIn('data-dir-sec-never-leak', json.dumps(st_data_auto))
+            finally:
+                if old_data_env is None:
+                    os.environ.pop('DRAWING_DATA', None)
+                else:
+                    os.environ['DRAWING_DATA'] = old_data_env
+
             # Saving shared client writes 0600 oauth_client.json and overrides auto_file
             shared_status = mgr.save_shared_client({
                 'client_json': json.dumps({

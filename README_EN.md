@@ -9,6 +9,7 @@
 [简体中文](./README.md) · **English**
 
 [![Repository](https://img.shields.io/badge/GitHub-SakurajimMai%2Fdrawing--studio-6366f1?style=flat-square&logo=github)](https://github.com/SakurajimMai/drawing-studio)
+[![Live Preview](https://img.shields.io/badge/Demo-Interactive_Web_Preview-14b8a6.svg?style=flat-square)](https://sakurajimmai.github.io/drawing-studio/)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](./LICENSE)
 [![Workflows](https://img.shields.io/badge/Workflows-45_Built--in_(37_JSON_%2B_8_Native)-0ea5e9.svg?style=flat-square)](#advanced-reference)
 [![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#quick-start)
@@ -17,11 +18,11 @@
 
 <br />
 
-<a href="https://github.com/SakurajimMai/drawing-studio">
+<a href="https://sakurajimmai.github.io/drawing-studio/">
   <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio Draw Workbench (Dark Desktop)" width="100%" />
 </a>
 
-> **Built-in Interactive Frontend Demo Mode** (`npm run build:demo`) — 100% browser-simulated, **zero compute cost**. Explore all **6 workbenches**, **45 built-in workflows**, the **4-Stage Creative Studio**, **Civitai Direct-to-Drive Hub**, **1-Click OAuth Wizard**, and **LLM Studio**.
+> **[Try the Live Interactive Frontend Demo (GitHub Pages)](https://sakurajimmai.github.io/drawing-studio/)** (or `npm run build:demo` locally) — 100% browser-simulated, **zero compute cost**. Explore all **6 workbenches**, **45 built-in workflows**, the **4-Stage Creative Studio**, **Civitai Direct-to-Drive Hub**, **1-Click OAuth Wizard**, and **LLM Studio**.
 
 </div>
 
