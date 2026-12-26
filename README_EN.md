@@ -144,7 +144,7 @@ Open **Creative Studio** from the Draw header for a guided 4-stage production pi
 
 | Platform | Recommended Method | Notes |
 | :--- | :--- | :--- |
-| **Android APK** | Install Release `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 45 built-in workflows, zero Termux setup needed |
+| **Android APK** | Release APK or Docker build ([android/README.md](./android/README.md)) | Self-contained Python 3.12 + FastAPI + React + 45 built-in workflows, zero Termux setup needed |
 | **Windows 10/11** | Double-click [ops/start-windows.bat](./ops/start-windows.bat) | Auto-creates `.venv`, installs deps, merges `NO_PROXY`, manages foreground `uvicorn` & opens browser |
 | **macOS** | Double-click [ops/start-macos.command](./ops/start-macos.command) | Auto-detects Python 3.10+, sets up `.venv`, launches local UI |
 | **Linux / Docker VPS** | `docker compose up -d --build` | Single container (bundles `ffmpeg` & `fonts-wqy-microhei`) on `127.0.0.1:8790` with `data/` and `config/` mounts |

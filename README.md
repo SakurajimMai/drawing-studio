@@ -144,7 +144,7 @@
 
 | 运行环境 | 推荐方式 | 说明 |
 | :--- | :--- | :--- |
-| **Android 手机** | 下载 Release `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `45` 个内置工作流，开箱免配环境 |
+| **Android 手机** | Release APK 或按 [android/README.md](./android/README.md) 编译 | 一体化内置 Python 3.12 + FastAPI + React + `45` 个内置工作流，开箱免配环境 |
 | **Windows 10/11** | 双击 [ops/start-windows.bat](./ops/start-windows.bat) | 自动建 `.venv`、装依赖、合并 `NO_PROXY` 前台托管 `uvicorn` 与自动弹窗 |
 | **macOS** | 双击 [ops/start-macos.command](./ops/start-macos.command) | 自动检测 Python 3.10+、装依赖、拉起浏览器控制台 |
 | **Linux / VPS** | `docker compose up -d --build` | 单容器常驻（内置 `ffmpeg` 与 `fonts-wqy-microhei` 嵌字字体），默认监听 `127.0.0.1:8790` |

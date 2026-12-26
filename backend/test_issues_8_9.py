@@ -240,6 +240,18 @@ class Issues8And9Tests(unittest.IsolatedAsyncioTestCase):
         bat_crlf = bat_bytes.count(b'\r\n')
         self.assertGreaterEqual(bat_crlf, 12)
         self.assertEqual(bat_bytes.count(b'\n'), bat_crlf, 'start-windows.bat must have zero bare LF bytes')
+        bat_text = bat_bytes.decode('utf-8')
+        self.assertIn('%~dp0start-windows.ps1', bat_text)
+        self.assertIn('%~dp0ops\\start-windows.ps1', bat_text)
+
+        import warnings
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            main.app.openapi_schema = None
+            schema = main.app.openapi()
+        dup_warnings = [w for w in caught if 'Duplicate Operation ID' in str(w.message)]
+        self.assertEqual(dup_warnings, [], f'Unexpected Duplicate Operation ID warnings: {dup_warnings}')
+        self.assertIn('/comfy/{path}', schema.get('paths', {}))
 
         ps1_bytes = (REPO_ROOT / 'ops' / 'start-windows.ps1').read_bytes()
         self.assertTrue(ps1_bytes.startswith(b'\xef\xbb\xbf'), 'start-windows.ps1 must keep UTF-8 BOM for PowerShell 5.1')

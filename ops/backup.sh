@@ -7,7 +7,7 @@ DIR="$BACKUP_ROOT/drawing-studio-$STAMP"
 mkdir -p "$DIR/workflows"
 chmod 700 "$DIR"
 cp -a "$STUDIO_DIR/compose.yaml" "$DIR/compose.yaml"
-for state_file in runtime.json llm_runtime.json llm_config.json cu_ledger.json; do
+for state_file in admin-password runtime.json llm_runtime.json llm_config.json cu_ledger.json model_downloads.json; do
   [ -f "$STUDIO_DIR/data/$state_file" ] && cp -a "$STUDIO_DIR/data/$state_file" "$DIR/$state_file" || true
 done
 for sub_dir in workflows extensions plugins; do
@@ -16,6 +16,11 @@ for sub_dir in workflows extensions plugins; do
     cp -a "$STUDIO_DIR/data/$sub_dir/." "$DIR/$sub_dir/"
   fi
 done
+if [ -d "$STUDIO_DIR/config/private" ]; then
+  mkdir -p "$DIR/config/private"
+  chmod 700 "$DIR/config/private"
+  cp -a "$STUDIO_DIR/config/private/." "$DIR/config/private/"
+fi
 # Online sqlite backup (container is running; do not copy wal hot)
 python3 - << PY
 import sqlite3, sys

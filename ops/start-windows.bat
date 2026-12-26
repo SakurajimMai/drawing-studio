@@ -2,7 +2,9 @@
 chcp 65001 >nul
 setlocal
 set PYTHONUTF8=1
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-windows.ps1" %*
+set "PS_SCRIPT=%~dp0start-windows.ps1"
+if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0ops\start-windows.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%" %*
 set "EXIT_CODE=%ERRORLEVEL%"
 if not "%EXIT_CODE%"=="0" (
   echo.

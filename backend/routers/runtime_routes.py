@@ -311,13 +311,21 @@ async def reset_cu_totals(request: Request):
         raise HTTPException(400, str(exc)) from None
 
 
-@router.api_route('/comfy/{path:path}', methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
 async def comfy_proxy(path: str, request: Request):
     m = get_main()
     m._touch_runtime_activity()
     res = await m.comfy.proxy(path, request)
     m._touch_runtime_activity()
     return res
+
+
+for _comfy_method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'):
+    router.add_api_route(
+        '/comfy/{path:path}',
+        comfy_proxy,
+        methods=[_comfy_method],
+        operation_id=f'comfy_proxy_{_comfy_method.lower()}',
+    )
 
 
 def _is_same_origin_websocket(websocket: WebSocket) -> bool:

@@ -210,7 +210,8 @@
 | [ops/register_h3_ab.py](./ops/register_h3_ab.py) | 专项注册 H3 工作流并核对缺失 FL2VA 模型的脚本 |
 | [ops/install_frame_interpolation.py](./ops/install_frame_interpolation.py) | 在就绪 GPU 上在线安装 `ComfyUI-Frame-Interpolation` 并重启 ComfyUI |
 | [ops/h3_gpu_control.py](./ops/h3_gpu_control.py) | 容器内通过 stdin 向运行中 Colab GPU 内核发送受控诊断代码 |
-| [ops/backup.sh](./ops/backup.sh) | 使用 SQLite Online Backup API 安全备份数据库、配置与工作流 |
+| [ops/backup.sh](./ops/backup.sh) | 使用 SQLite Online Backup API 安全备份数据库、配置/凭据、扩展插件与工作流 |
+| [ops/package-release.sh](./ops/package-release.sh) | 跨平台发行包构建器（生成 `prebuilt` / `windows` / `macos` / `android-termux` 压缩包、`termux-oneclick.sh` 与 `.sha256` 校验清单） |
 | [ops/install-termux.sh](./ops/install-termux.sh) & [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | Android Termux 纯 Python 环境安装器、一行命令全自动部署启动脚本、唤醒锁与桌面 Widget 脚本 |
 | [android/](./android/README.md) | 一体化全栈 Android APK 工程（`com.tizenry.drawingstudio`，Chaquopy Python 3.12 + FastAPI + React + 前台保活服务 + 原生下载/OAuth 桥） |
 
@@ -231,7 +232,7 @@
 | OAuth 一键授权 | `GET /api/oauth/status`、`POST /api/oauth/client`、`GET /api/oauth/flows/{flow_id}`、`GET/POST /api/oauth/colab/accounts`、`DELETE /api/oauth/colab/accounts/{account_id}`、`POST /api/oauth/colab/active`、`POST /api/oauth/{purpose}/start`、`POST /api/oauth/{purpose}/exchange`、`GET /api/oauth/{purpose}/callback`、`POST /api/oauth/{purpose}/import`、`POST /api/oauth/{purpose}/test`、`DELETE /api/oauth/{purpose}` |
 | 运行时与额度 | `GET /api/runtime`、`GET /api/runtime/gpus`、`GET /api/runtime/logs`、`POST /api/runtime/start`、`POST /api/runtime/stop`、`POST /api/runtime/reset`、`POST /api/runtime/recover`、`POST /api/runtime/restart`、`GET /api/cu/summary`、`POST /api/cu/reset-totals` |
 | LLM Studio | `GET /api/llm/presets`、`GET /api/llm/runtime`、`GET /api/llm/runtime/gpus`、`GET /api/llm/runtime/logs`、`PATCH /api/llm/config`、`POST /api/llm/runtime/{start,stop,reset,restart}`、`GET /api/llm/deploy-script`、`ANY /api/llm/v1/*` |
-| 模型、Civitai 与工作流 | `GET /api/models`、`GET /api/loras`、`GET /api/civitai/search`、`POST /api/civitai/resolve`、`POST /api/civitai/pull`、`GET /api/models/catalog`、`GET /api/models/workflow-missing/{workflow_id}`、`GET/POST /api/models/downloads`、`POST /api/models/downloads/{job_id}/{cancel,retry}`、`DELETE /api/models/downloads/{job_id}`、`POST /api/models/scan`、`PATCH/DELETE /api/models/{model_id}`、`POST /api/models/{model_id}/sync`、`POST /api/models/sync-batch`、`POST /api/models/{model_id}/sync/cancel`、`DELETE /api/models/{model_id}/cache`、`GET/POST /api/workflows`、`POST /api/workflows/sync-defaults`、`GET/DELETE /api/workflows/{workflow_id}`、`GET /api/seedvr2/catalog`、`GET/POST /api/presets`、`DELETE /api/presets/{preset_id}` |
+| 模型、Civitai 与工作流 | `GET /api/models`、`GET /api/loras`、`GET/POST /api/integrations/tokens`、`GET/POST /api/civitai/config`、`GET /api/civitai/search`、`POST /api/civitai/resolve`、`POST /api/civitai/pull`、`GET /api/models/catalog`、`GET /api/models/workflow-missing/{workflow_id}`、`GET/POST /api/models/downloads`、`POST /api/models/downloads/{job_id}/{cancel,retry}`、`DELETE /api/models/downloads/{job_id}`、`POST /api/models/scan`、`PATCH/DELETE /api/models/{model_id}`、`POST /api/models/{model_id}/sync`、`POST /api/models/sync-batch`、`POST /api/models/{model_id}/sync/cancel`、`DELETE /api/models/{model_id}/cache`、`GET/POST /api/workflows`、`POST /api/workflows/sync-defaults`、`GET/DELETE /api/workflows/{workflow_id}`、`GET /api/seedvr2/catalog`、`GET/POST /api/presets`、`DELETE /api/presets/{preset_id}` |
 | 任务与上传 | `GET/POST /api/tasks`、`GET /api/tasks/{task_id}`、`POST /api/tasks/{task_id}/cancel`、`POST /api/uploads`、`GET /api/uploads/{filename}` |
 | 图库与媒体 | `GET /api/gallery`、`GET/POST /api/gallery/projects`、`PATCH/DELETE /api/gallery/projects/{project_name}`、`POST /api/gallery/sync`、`POST /api/gallery/prune-local`、`POST /api/gallery/import`、`POST /api/gallery/batch`、`POST /api/gallery/concat`、`GET/PATCH/DELETE /api/gallery/{id}`、`GET /api/gallery/{id}/thumbnail`、`GET /api/gallery/{id}/preview`、`GET /api/gallery/{id}/download`、`GET /api/gallery/{id}/media`、`POST /api/gallery/{id}/extract-frame`、`POST /api/gallery/{id}/archive` |
 | OpenAI & ComfyUI | `GET /v1/models`、`GET /v1/models/{model_id}`、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`、`POST /v1/responses`、`POST /v1/responses/input_tokens`、`POST /v1/images/generations`、`POST /v1/images/edits`、`ANY /comfy/{path}`、`WS /comfy/ws` |
@@ -286,8 +287,9 @@
 
 权威持久化状态位于宿主机的：
 - `./data/studio.sqlite3`（以及 WAL/SHM 文件）
-- `./data/workflows/`、`./data/admin-password`、`./data/runtime.json`
-- `./config/private/colab.json`、`./config/private/drive.json`
+- `./data/workflows/`、`./data/extensions/`、`./data/plugins/`
+- `./data/admin-password`、`./data/runtime.json`、`./data/llm_runtime.json`、`./data/llm_config.json`、`./data/cu_ledger.json`、`./data/model_downloads.json`
+- `./config/private/colab.json`（及多账号 `./config/private/colab-*.json`）、`./config/private/drive.json`、`./config/private/oauth_client.json`、`./config/private/integrations.json`
 
 **切勿直接热拷贝运行中的 `.sqlite3` 单文件而忽略 `-wal`！** 请始终使用内置在线备份脚本或先停容器后再完整复制：
 

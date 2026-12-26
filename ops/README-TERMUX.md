@@ -1,6 +1,6 @@
 # Drawing Studio · Android Termux 一键运行与使用指南（v1.1.2）
 
-> **想零配置开箱即用？** 请直接下载安装 **`drawing-studio-1.1.2-android.apk`**，它已经自带完整 Python 3.12 + FastAPI 后端与 React 前端（支持离线启动界面、内置 37 个公开工作流 / 共 45 个内置工作流、Civitai LoRA 直拉 Drive、四阶段创作工坊与 LLM Studio），**无需安装 Termux**！  
+> **想免 Termux 运行独立 App？** 可使用独立全栈 Android APK（下载 Release APK 或按 [android/README.md](../android/README.md) 一键签名编译），它自带完整 Python 3.12 + FastAPI 后端与 React 前端（支持离线启动界面、内置 37 个公开工作流 / 共 45 个内置工作流、Civitai LoRA 直拉 Drive、四阶段创作工坊与 LLM Studio），**无需安装 Termux**！  
 > 如果你想在 Termux 中使用原生 `ffmpeg`（视频提取首尾帧 / 多段视频拼接）或直接跑命令行脚本，请使用下方 Termux 方案。
 
 ---
