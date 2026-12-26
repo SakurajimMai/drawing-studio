@@ -1,10 +1,13 @@
 import { makeDemoArtworkSvg } from '../demoData.js';
 import { UNASSIGNED_PROJECT } from '../galleryPagination.js';
 import {
+  MAX_MANGA_PAGES,
+  compareChapterOrder,
   defaultReadingModeForKind,
   isCandidateMangaAsset,
   isMangaGalleryItem,
-  MANGA_PROJECT_KEYWORDS,
+  isMangaNamedProject,
+  sortMangaPages,
 } from '../mangaUtils.js';
 import { isVideoTask, taskTypeBadge } from '../taskData.js';
 
@@ -59,13 +62,19 @@ function projectSummaries(state) {
       .filter(b => b.hide_pages_in_gallery !== false)
       .flatMap(b => b.page_ids || []),
   );
+  const visibleIds = new Set(
+    (state.mangaBooks || [])
+      .filter(b => b.hide_pages_in_gallery === false)
+      .flatMap(b => b.page_ids || [])
+      .filter(id => !hiddenIds.has(id)),
+  );
   for (const name of state.customProjects) counts.set(name, 0);
   for (const item of state.gallery) {
     const p = (item.project || '').trim();
     if (!p) unassigned += 1;
     else counts.set(p, (counts.get(p) || 0) + 1);
 
-    if (!isMangaGalleryItem(item, hiddenIds)) {
+    if (!isMangaGalleryItem(item, hiddenIds, visibleIds)) {
       galTotal += 1;
       if (!p) galUnassigned += 1;
       else galCounts.set(p, (galCounts.get(p) || 0) + 1);
@@ -156,9 +165,17 @@ function buildGalleryPage(state, searchParams, clone) {
           .flatMap(b => b.page_ids || []),
       )
     : null;
+  const visibleBookIds = excludeManga
+    ? new Set(
+        (state.mangaBooks || [])
+          .filter(b => b.hide_pages_in_gallery === false)
+          .flatMap(b => b.page_ids || [])
+          .filter(id => !hiddenBookIds.has(id)),
+      )
+    : null;
 
   const filtered = state.gallery.filter(item => {
-    if (excludeManga && isMangaGalleryItem(item, hiddenBookIds)) return false;
+    if (excludeManga && isMangaGalleryItem(item, hiddenBookIds, visibleBookIds)) return false;
     if (favorite && !item.favorite) return false;
     if (project === UNASSIGNED_PROJECT && (item.project || '').trim() !== '') return false;
     if (project && project !== UNASSIGNED_PROJECT && item.project !== project) return false;
@@ -492,7 +509,7 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     if (!groupSeries && !groupProj) return { ...hydratedBook, prev_book: null, next_book: null };
     const peers = (allRawBooks || [])
       .filter(b => (groupSeries ? (b.series || '').trim() === groupSeries : (b.project || '').trim() === groupProj))
-      .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+      .sort(compareChapterOrder);
     const idx = peers.findIndex(p => p.id === hydratedBook.id);
     const slim = b => (b ? { id: b.id, title: b.title, chapter_label: b.chapter_label || '', kind: b.kind || 'comic' } : null);
     return {
@@ -517,7 +534,9 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     });
     const collected = new Set((state.mangaBooks || []).flatMap(b => b.page_ids || []));
     const uncollectedPages = clone(
-      state.gallery.filter(g => g.media_type !== 'video' && !collected.has(g.id) && isCandidateMangaAsset(g)),
+      sortMangaPages(
+        state.gallery.filter(g => g.media_type !== 'video' && !collected.has(g.id) && isCandidateMangaAsset(g)),
+      ),
     );
     const byProj = new Map();
     for (const g of state.gallery) {
@@ -527,9 +546,9 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     }
     const suggestedProjects = [];
     for (const [pName, pRows] of byProj.entries()) {
-      const hasSig = MANGA_PROJECT_KEYWORDS.some(kw => pName.toLowerCase().includes(kw)) || pRows.some(isCandidateMangaAsset);
-      if (!hasSig && pRows.length < 3) continue;
-      const ordered = [...pRows].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+      const hasSig = isMangaNamedProject(pName) || pRows.some(isCandidateMangaAsset);
+      if (!hasSig) continue;
+      const ordered = sortMangaPages(pRows).slice(0, MAX_MANGA_PAGES);
       const inferredKind = pName.includes('同人') ? 'doujinshi' : pName.includes('条漫') ? 'webtoon' : 'comic';
       suggestedProjects.push({
         project: pName,
@@ -539,7 +558,7 @@ export function registerGalleryAndTaskDemoRoutes(router) {
         page_ids: ordered.map(r => r.id),
         cover_thumbnail_url: ordered[0]?.thumbnail_url || null,
         cover_preview_url: ordered[0]?.preview_url || null,
-        is_manga_project: hasSig,
+        is_manga_project: true,
       });
     }
     return {
@@ -554,9 +573,10 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     if (!state.mangaBooks) state.mangaBooks = [];
     let pageIds = Array.isArray(body.page_ids) ? Array.from(new Set(body.page_ids.filter(Boolean))) : [];
     if (!pageIds.length && body.from_project) {
-      pageIds = state.gallery
-        .filter(g => g.media_type !== 'video' && g.project === body.from_project)
-        .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+      pageIds = sortMangaPages(
+        state.gallery.filter(g => g.media_type !== 'video' && g.project === body.from_project),
+      )
+        .slice(0, MAX_MANGA_PAGES)
         .map(g => g.id);
     }
     pageIds = pageIds.filter(id => state.gallery.some(g => g.id === id && g.media_type !== 'video'));

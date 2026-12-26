@@ -13,12 +13,14 @@ from ..gallery import normalize_project_name
 from ..manga import (
     create_or_update_manga_book,
     discover_uncollected_manga,
+    dismiss_auto_manga_project,
     export_manga_book_cbz,
     extract_cbz_entries,
     hydrate_manga_book,
     normalize_manga_kind,
     normalize_reading_mode,
     resolve_sibling_chapters,
+    sync_completed_paged_projects,
 )
 from . import get_main
 from .gallery_routes import delete_image
@@ -42,8 +44,15 @@ async def list_manga_books(
     order: str = 'desc',
 ):
     m = get_main()
+    sync_completed_paged_projects(db=m.db)
+    summary_rows = (
+        m.db.list_gallery_summaries(exclude_video=True)
+        if hasattr(m.db, 'list_gallery_summaries')
+        else None
+    )
+    summary_map = {r['id']: r for r in summary_rows} if summary_rows is not None else None
     raw_books = m.db.list('manga_books')
-    hydrated = [hydrate_manga_book(b, db=m.db, include_pages=True) for b in raw_books]
+    hydrated = [hydrate_manga_book(b, db=m.db, include_pages=True, summary_map=summary_map) for b in raw_books]
 
     clean_kind = kind.strip().lower()
     clean_proj = normalize_project_name(project) if project else ''
@@ -75,7 +84,7 @@ async def list_manga_books(
         key=lambda item: (item.get('updated_at') or item.get('created_at') or '', item['id']),
         reverse=(order != 'asc'),
     )
-    discovery = discover_uncollected_manga(db=m.db)
+    discovery = discover_uncollected_manga(db=m.db, summary_rows=summary_rows)
     return {
         'items': filtered,
         'total': len(filtered),
@@ -134,6 +143,8 @@ async def import_manga_cbz(request: Request):
             meta_params = {
                 'mode': 'manga_page',
                 'source': 'cbz_import',
+                'page': idx,
+                'source_filename': fname,
                 'prompt': f'{title} · P{idx:02d}',
                 **({'project': project_name} if project_name else {}),
             }
@@ -205,7 +216,10 @@ async def delete_manga_book(book_id: str, delete_pages: bool = False):
     m = get_main()
     row = _require_manga_book(book_id)
     page_ids = [str(pid) for pid in (row.get('page_ids') or []) if pid]
+    auto_proj = str(row.get('auto_project') or (row.get('project') if row.get('auto_managed') else '') or '').strip()
     m.db.delete('manga_books', book_id)
+    if auto_proj and not delete_pages:
+        dismiss_auto_manga_project(m.db, auto_proj)
     deleted_pages = 0
     if delete_pages:
         other_used = {

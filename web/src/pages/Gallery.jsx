@@ -380,8 +380,14 @@ export default function Gallery({
           <BookOpen size={16} aria-hidden="true" />
           <span>漫画<span className="library-sub-label"> · 章节与同人志</span></span>
           <em className="library-count-pill">
-            {mangaCounts.booksCount}
-            {!mangaCounts.booksCount && mangaCounts.uncollectedCount > 0 ? '+' : ''}
+            {mangaCounts.booksCount > 0
+              ? mangaCounts.booksCount
+              : mangaCounts.suggestedCount > 0
+                ? mangaCounts.suggestedCount
+                : mangaCounts.uncollectedCount > 0
+                  ? `${mangaCounts.uncollectedCount}P`
+                  : 0}
+            {mangaCounts.booksCount > 0 && mangaCounts.suggestedCount > 0 ? '+' : ''}
           </em>
         </button>
       </div>
@@ -695,11 +701,11 @@ export default function Gallery({
       {!items.length && !loading && !error ? (
         <Empty>
           <span>画廊中还没有单图或视频作品。生成、导入或点击「同步 Drive」的作品会显示在这里。</span>
-          {excludeManga && (mangaCounts.booksCount > 0 || mangaCounts.uncollectedCount > 0) && (
+          {excludeManga && (mangaCounts.booksCount > 0 || mangaCounts.suggestedCount > 0 || mangaCounts.uncollectedCount > 0) && (
             <div className="row wrap" style={{ gap: '8px', justifyContent: 'center', marginTop: '6px' }}>
               <Button primary onClick={() => setLibraryMode('manga')}>
                 <BookOpen size={15} />
-                前往「漫画 · 同人志」书架阅读 ({mangaCounts.booksCount || mangaCounts.uncollectedCount})
+                前往「漫画 · 同人志」书架阅读 ({mangaCounts.booksCount || mangaCounts.suggestedCount || mangaCounts.uncollectedCount})
               </Button>
               <Button onClick={() => setExcludeManga(false)}>
                 显示漫画原稿文件

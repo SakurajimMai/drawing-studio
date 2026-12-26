@@ -335,6 +335,131 @@ class MangaBookshelfAndSeparationTests(unittest.IsolatedAsyncioTestCase):
         after_proj_del = (await client.get(f"/api/manga/{book['id']}")).json()
         self.assertEqual(after_proj_del['project'], '')
 
+    async def test_reverse_timestamp_paged_projects_auto_bookshelf_chinese_chapter_nav_and_72p_volume(self):
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://studio.local', cookies=self.cookies)
+        self.addAsyncCleanup(client.aclose)
+
+        # 1. Seed standalone illustrations (including a 4-image normal portrait project that must NOT be falsely flagged as manga)
+        for i in range(4):
+            await self.gallery.archive(
+                f't-port-{i}',
+                _png_bytes((768, 1024), (100 + i * 10, 80, 120)),
+                f'portrait_{i}.png',
+                {'workflow_id': 'anima-skin25d', 'prompt': f'Scene illustration portrait {i}'},
+                project='人物立绘合集',
+            )
+
+        # 2. Import completed comic chapters in REVERSE timestamp order (page N imported first, page 1 imported last!)
+        ch1_by_page = {}
+        for pg in (4, 3, 2, 1):
+            rec = await self.gallery.archive(
+                'import',
+                _png_bytes((1120, 1680), (pg * 40, 60, 90)),
+                f'random_{pg}.png',
+                {'project': '白昼残响·第一幕', 'page': pg, 'title': f'白昼残响 · 第{pg}页', 'prompt': f'《白昼残响》第一幕 第{pg}页'},
+                project='白昼残响·第一幕',
+            )
+            ch1_by_page[pg] = rec['id']
+
+        ch2_by_page = {}
+        for pg in (3, 1, 2):
+            rec = await self.gallery.archive(
+                'import',
+                _png_bytes((1120, 1680), (50, pg * 50, 90)),
+                f'random2_{pg}.png',
+                {'project': '白昼残响·第二幕', 'page': pg, 'title': f'白昼残响·第二幕 · 第{pg}页', 'prompt': f'《白昼残响》第二幕 第{pg}页'},
+                project='白昼残响·第二幕',
+            )
+            ch2_by_page[pg] = rec['id']
+
+        ch3_by_page = {}
+        for pg in (2, 1):
+            rec = await self.gallery.archive(
+                'import',
+                _png_bytes((1120, 1680), (80, 80, pg * 70)),
+                f'random3_{pg}.png',
+                {'project': '白昼残响·第三幕', 'page': pg, 'prompt': f'《白昼残响》第三幕 第{pg}页'},
+                project='白昼残响·第三幕',
+            )
+            ch3_by_page[pg] = rec['id']
+
+        # Also seed an unassigned duplicate comic page (params.page=1) -> must be excluded from Artwork Gallery
+        loose_paged = await self.gallery.archive(
+            'import',
+            _png_bytes((1120, 1680), (30, 30, 30)),
+            'loose.png',
+            {'page': 1, 'title': '白昼残响·番外 · 第1页', 'prompt': '《白昼残响》番外 第1页'},
+        )
+
+        # 3. Verify Artwork Gallery (exclude_manga=true) cleanly shows ONLY the 4 standalone portraits!
+        gal_only = (await client.get('/api/gallery?exclude_manga=true&paginated=true&page=1&limit=50')).json()
+        self.assertEqual(gal_only['total'], 4)
+        self.assertNotIn(loose_paged['id'], {g['id'] for g in gal_only['items']})
+
+        proj_resp = (await client.get('/api/gallery/projects')).json()
+        self.assertEqual(proj_resp['gallery_only']['total'], 4)
+        self.assertEqual([p['name'] for p in proj_resp['gallery_only']['projects']], ['人物立绘合集'])
+
+        # 4. Verify Manga Bookshelf automatically materialized all 3 completed chapters with P01 cover & 1..N order
+        shelf = (await client.get('/api/manga')).json()
+        self.assertEqual(shelf['total'], 3)
+        self.assertNotIn('人物立绘合集', {s['project'] for s in shelf['suggested_projects']})
+        by_title = {b['title']: b for b in shelf['items']}
+
+        b1 = by_title['白昼残响·第一幕']
+        self.assertEqual(b1['cover_id'], ch1_by_page[1], 'Cover MUST be Page 1, not the earliest-timestamp Page 4!')
+        self.assertEqual(b1['page_ids'], [ch1_by_page[1], ch1_by_page[2], ch1_by_page[3], ch1_by_page[4]])
+        self.assertEqual(b1['series'], '白昼残响')
+        self.assertEqual(b1['chapter_label'], '第一幕')
+
+        b2 = by_title['白昼残响·第二幕']
+        self.assertEqual(b2['page_ids'], [ch2_by_page[1], ch2_by_page[2], ch2_by_page[3]])
+
+        b3 = by_title['白昼残响·第三幕']
+        self.assertEqual(b3['page_ids'], [ch3_by_page[1], ch3_by_page[2]])
+
+        # Verify Chinese numeral chapter order: 第一幕 -> 第二幕 -> 第三幕 (even though Unicode '三' < '二'!)
+        b2_detail = (await client.get(f"/api/manga/{b2['id']}")).json()
+        self.assertEqual(b2_detail['prev_book']['id'], b1['id'])
+        self.assertEqual(b2_detail['next_book']['id'], b3['id'])
+
+        # 5. Explicitly unchecking hide_pages_in_gallery=False exposes intrinsic manga pages back to Artwork Gallery
+        unhide_resp = await client.patch(f"/api/manga/{b3['id']}", json={'hide_pages_in_gallery': False})
+        self.assertEqual(unhide_resp.status_code, 200)
+        gal_with_b3 = (await client.get('/api/gallery?exclude_manga=true&paginated=true&page=1&limit=50')).json()
+        self.assertEqual(gal_with_b3['total'], 6)
+
+        # 6. Deleting an auto-managed book dismisses it instead of unwanted auto-recreation, and surfaces it sorted in suggested_projects
+        del_b1 = await client.delete(f"/api/manga/{b1['id']}")
+        self.assertEqual(del_b1.status_code, 200)
+        shelf_after_del = (await client.get('/api/manga')).json()
+        self.assertEqual(shelf_after_del['total'], 2)
+        suggested_b1 = next(s for s in shelf_after_del['suggested_projects'] if s['project'] == '白昼残响·第一幕')
+        self.assertEqual(suggested_b1['page_ids'], [ch1_by_page[1], ch1_by_page[2], ch1_by_page[3], ch1_by_page[4]])
+
+        # 7. Volumes > 64 pages (e.g. 72-page tankobon/doujinshi) are supported cleanly
+        many_ids = []
+        for idx in range(1, 73):
+            r = await self.gallery.archive('t-72', _png_bytes((320, 450), (60, 80, 100)), f'vol_{idx:03d}.png', {'page': idx}, project='长篇单行本')
+            many_ids.append(r['id'])
+        big_book = await client.post('/api/manga', json={'title': '72页长篇同人本', 'kind': 'doujinshi', 'project': '长篇单行本', 'page_ids': many_ids})
+        self.assertEqual(big_book.status_code, 201, big_book.text)
+        self.assertEqual(big_book.json()['page_count'], 72)
+
+        # 8. Legacy gallery_index schema without is_manga column rebuilds automatically on Database init
+        with self.db.connect() as conn:
+            conn.execute('DROP TABLE gallery_index')
+            conn.execute(
+                'CREATE TABLE gallery_index (id TEXT PRIMARY KEY, created_at TEXT, updated_at TEXT, project TEXT, '
+                'media_type TEXT, favorite INTEGER, archive_status TEXT, drive_file_id TEXT, parent_id TEXT, '
+                'date_prefix TEXT, tags_json TEXT, model_refs_json TEXT, lora_refs_json TEXT, search_text TEXT, summary_json TEXT)'
+            )
+        reopened_db = Database(self.root / 'studio.sqlite3')
+        with reopened_db.connect() as conn:
+            cols = {r['name'] for r in conn.execute('PRAGMA table_info(gallery_index)')}
+        self.assertIn('is_manga', cols)
+        self.assertGreater(len(reopened_db.list_gallery_summaries(exclude_video=True)), 75)
+
 
 if __name__ == '__main__':
     unittest.main()

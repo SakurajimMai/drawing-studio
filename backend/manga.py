@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import math
 from pathlib import Path
 import re
 import uuid
@@ -11,24 +12,145 @@ import zipfile
 
 from .database import gallery_summary, resolve_record_project
 from .gallery import normalize_project_name
-from .studio_engine import MAX_BOOKLET_PAGES, build_cbz_archive_bytes
+from .studio_engine import build_cbz_archive_bytes
 
+MAX_MANGA_PAGES = 300
 MANGA_KINDS = {'comic', 'doujinshi', 'webtoon'}
 READING_MODES = {'rtl', 'ltr', 'webtoon'}
 MANGA_EXCLUSIVE_MODES = {'studio_compose', 'webtoon_strip', 'manga_page'}
 MANGA_EXCLUSIVE_TAGS = {'漫画拼版', '条漫长图', '漫画专属', '漫画页'}
+MANGA_EXCLUSIVE_WORKFLOWS = {'doujinshi', 'comic', 'manga', 'webtoon'}
 MANGA_PROJECT_KEYWORDS = ('漫画', '同人', '条漫', '四格', '分镜', '本子', '新刊', 'manga', 'comic', 'doujin', 'webtoon')
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
 MAX_CBZ_TOTAL_BYTES = 200 * 1024 * 1024
 MAX_CBZ_SINGLE_FILE_BYTES = 40 * 1024 * 1024
+MANGA_SYNC_META_ID = 'manga_auto_sync'
+
+_CN_DIGITS = {
+    '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+    '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+}
+_CN_UNITS = {'十': 10, '百': 100, '千': 1000}
+_UUID32_RE = re.compile(r'^[0-9a-f]{32}$', re.IGNORECASE)
+_CHAPTER_PROJECT_RE = re.compile(
+    r'(第[零〇一二两三四五六七八九十百千\d]+\s*[话話幕章卷集回篇]|(?:vol|ep|ch|chapter)\.?\s*\d+)',
+    re.IGNORECASE,
+)
+_SERIES_SPLIT_RE = re.compile(
+    r'^(.+?)[·・\s/_-]+(第[零〇一二两三四五六七八九十百千\d]+\s*[话話幕章卷集回篇].*|(?:vol|ep|ch|chapter)\.?\s*\d+.*|C\d{2,3}\b.*|全彩同人志|同人志|同人本|新刊|番外.*)$',
+    re.IGNORECASE,
+)
+_EXPLICIT_CN_PAGE_RE = re.compile(r'第\s*(\d{1,4})\s*[页頁]')
+_EXPLICIT_P_TOKEN_RE = re.compile(r'(?:^|[\s·・|/_(\[-])(?:page\s*|p)0*(\d{1,4})(?:$|[\s·・|/_\].)-])', re.IGNORECASE)
+_MANGA_HEADER_PAGE_RE = re.compile(
+    r'(同人志|同人本|漫画|条漫|第[零〇一二两三四五六七八九十百千\d]+\s*[话話幕章卷集回篇]).{0,48}第\s*\d{1,4}\s*[页頁]'
+)
+
+
+def chinese_numeral_to_int(token: str) -> int | None:
+    clean = str(token or '').strip()
+    if not clean:
+        return None
+    if all(ch in _CN_DIGITS for ch in clean) and len(clean) > 1:
+        val = 0
+        for ch in clean:
+            val = val * 10 + _CN_DIGITS[ch]
+        return val
+    total = 0
+    current = 0
+    matched = False
+    for ch in clean:
+        if ch in _CN_DIGITS:
+            current = _CN_DIGITS[ch]
+            matched = True
+        elif ch in _CN_UNITS:
+            unit = _CN_UNITS[ch]
+            total += (current or 1) * unit
+            current = 0
+            matched = True
+        else:
+            return None
+    return (total + current) if matched else None
 
 
 def natural_sort_key(value: str) -> list[tuple[int, int | str]]:
-    return [
-        (0, int(part)) if part.isdigit() else (1, part.lower())
-        for part in re.split(r'(\d+)', str(value or ''))
-        if part
-    ]
+    out: list[tuple[int, int | str]] = []
+    for part in re.split(r'(\d+|[零〇一二两三四五六七八九十百千]+)', str(value or '')):
+        if not part:
+            continue
+        if part.isdigit():
+            out.append((0, int(part)))
+            continue
+        cn_val = chinese_numeral_to_int(part)
+        if cn_val is not None:
+            out.append((0, cn_val))
+        else:
+            out.append((1, part.lower()))
+    return out
+
+
+def has_explicit_page_param(params: dict | None) -> int | None:
+    if not isinstance(params, dict):
+        return None
+    for key in ('page', 'page_number'):
+        val = params.get(key)
+        if isinstance(val, bool) or val is None:
+            continue
+        if isinstance(val, int) and 1 <= val <= 9999:
+            return val
+        s = str(val).strip()
+        if s.isdigit():
+            num = int(s)
+            if 1 <= num <= 9999:
+                return num
+    return None
+
+
+def extract_manga_page_number(record: dict | None) -> int | None:
+    """Extract 1-based reading page number from record params/prompt/title when explicitly present."""
+    if not isinstance(record, dict) or record.get('media_type') == 'video':
+        return None
+    params = record.get('params') or {}
+    explicit = has_explicit_page_param(params)
+    if explicit is not None:
+        return explicit
+
+    for field in ('prompt', 'title'):
+        text = str(params.get(field) or '').strip()
+        if not text:
+            continue
+        first_line = text.splitlines()[0][:120]
+        m_cn = _EXPLICIT_CN_PAGE_RE.search(first_line)
+        if m_cn:
+            num = int(m_cn.group(1))
+            if 1 <= num <= 9999:
+                return num
+        m_p = _EXPLICIT_P_TOKEN_RE.search(first_line)
+        if m_p:
+            num = int(m_p.group(1))
+            if 1 <= num <= 9999:
+                return num
+    return None
+
+
+def manga_page_sort_key(record: dict) -> tuple:
+    """Sort manga pages by explicit page number -> human filename natural order -> chronological timestamp."""
+    created = str(record.get('created_at') or '')
+    rid = str(record.get('id') or '')
+    page_num = extract_manga_page_number(record)
+    if page_num is not None:
+        return (0, page_num, created, rid)
+
+    params = record.get('params') or {}
+    for candidate_name in (params.get('source_filename'), record.get('filename')):
+        raw_name = str(candidate_name or '').strip()
+        if not raw_name:
+            continue
+        stem = Path(raw_name).stem
+        if stem and not _UUID32_RE.match(stem):
+            return (1, natural_sort_key(stem), created, rid)
+
+    return (2, created, rid)
 
 
 def default_reading_mode_for_kind(kind: str) -> str:
@@ -52,16 +174,25 @@ def normalize_reading_mode(value, *, kind: str = 'comic') -> str:
     return default_reading_mode_for_kind(kind)
 
 
+def collect_book_visibility_ids(db) -> tuple[set[str], set[str]]:
+    """Return (hidden_page_ids, explicitly_visible_page_ids) across all manga_books."""
+    if db is None:
+        return set(), set()
+    hidden: set[str] = set()
+    visible: set[str] = set()
+    for book in db.list('manga_books'):
+        pids = [str(pid) for pid in (book.get('page_ids') or []) if pid]
+        if book.get('hide_pages_in_gallery', True):
+            hidden.update(pids)
+        else:
+            visible.update(pids)
+    visible -= hidden
+    return hidden, visible
+
+
 def collect_hidden_manga_page_ids(db) -> set[str]:
     """Return gallery image IDs belonging to manga/doujinshi volumes hidden from the main gallery."""
-    if db is None:
-        return set()
-    hidden: set[str] = set()
-    for book in db.list('manga_books'):
-        if book.get('hide_pages_in_gallery', True):
-            for pid in book.get('page_ids') or []:
-                if pid:
-                    hidden.add(str(pid))
+    hidden, _ = collect_book_visibility_ids(db)
     return hidden
 
 
@@ -76,13 +207,10 @@ def collect_all_book_page_ids(db) -> set[str]:
     return out
 
 
-def is_manga_gallery_item(record: dict, hidden_book_page_ids: set[str] | None = None) -> bool:
-    """Return True if a gallery record is a completed manga asset or belongs to a separated manga volume."""
+def is_intrinsic_manga_item(record: dict) -> bool:
+    """Return True if a gallery record itself carries manga/doujinshi page metadata."""
     if not isinstance(record, dict):
         return False
-    rid = str(record.get('id') or '')
-    if hidden_book_page_ids and rid in hidden_book_page_ids:
-        return True
     if record.get('manga_only') is True:
         return True
     if record.get('media_type') == 'video':
@@ -94,14 +222,40 @@ def is_manga_gallery_item(record: dict, hidden_book_page_ids: set[str] | None = 
     tags = {str(t).strip() for t in (record.get('tags') or []) if t}
     if tags & MANGA_EXCLUSIVE_TAGS:
         return True
+    if has_explicit_page_param(params) is not None:
+        return True
+    wf = str(params.get('workflow_id') or params.get('workflow') or '').strip().lower()
+    if wf in MANGA_EXCLUSIVE_WORKFLOWS:
+        return True
+    header_text = f"{params.get('title') or ''} {(str(params.get('prompt') or '').splitlines() or [''])[0]}"
+    if _MANGA_HEADER_PAGE_RE.search(header_text):
+        return True
     return False
+
+
+def is_manga_gallery_item(
+    record: dict,
+    hidden_book_page_ids: set[str] | None = None,
+    visible_book_page_ids: set[str] | None = None,
+) -> bool:
+    """Return True if a gallery record is a completed manga asset or belongs to a separated manga volume."""
+    if not isinstance(record, dict):
+        return False
+    rid = str(record.get('id') or '')
+    if hidden_book_page_ids and rid in hidden_book_page_ids:
+        return True
+    if visible_book_page_ids and rid in visible_book_page_ids:
+        return False
+    return is_intrinsic_manga_item(record)
 
 
 def is_candidate_manga_asset(record: dict) -> bool:
     """Return True if an image looks like a composed manga page, multi-panel layout, or comic workflow output."""
     if not isinstance(record, dict) or record.get('media_type') == 'video':
         return False
-    if is_manga_gallery_item(record):
+    if is_intrinsic_manga_item(record):
+        return True
+    if extract_manga_page_number(record) is not None:
         return True
     params = record.get('params') or {}
     wf = str(params.get('workflow_id') or params.get('workflow') or '').strip().lower()
@@ -117,21 +271,206 @@ def is_candidate_manga_asset(record: dict) -> bool:
 
 
 def is_manga_named_project(name: str) -> bool:
-    low = str(name or '').strip().lower()
-    return bool(low) and any(kw in low for kw in MANGA_PROJECT_KEYWORDS)
+    clean = str(name or '').strip()
+    low = clean.lower()
+    if not low:
+        return False
+    if any(kw in low for kw in MANGA_PROJECT_KEYWORDS):
+        return True
+    return bool(_CHAPTER_PROJECT_RE.search(clean))
 
 
-def hydrate_manga_book(book: dict, *, db, include_pages: bool = True) -> dict:
+def infer_series_and_chapter(project_name: str, ordered_pages: list[dict] | None = None) -> tuple[str, str]:
+    clean = str(project_name or '').strip()
+    if clean:
+        m = _SERIES_SPLIT_RE.match(clean)
+        if m:
+            return m.group(1).strip()[:80], m.group(2).strip()[:40]
+    for page in ordered_pages or []:
+        params = page.get('params') or {}
+        for field in ('prompt', 'title'):
+            text = str(params.get(field) or '').strip()
+            m_book = re.search(
+                r'《([^》]{1,60})》\s*(第[零〇一二两三四五六七八九十百千\d]+\s*[话話幕章卷集回篇]|全彩同人志|同人志)?',
+                text,
+            )
+            if m_book:
+                series = m_book.group(1).strip()[:80]
+                chap = (m_book.group(2) or '').strip()[:40]
+                return series, chap
+    return '', ''
+
+
+def infer_manga_kind(project_name: str, pages: list[dict] | None = None) -> str:
+    probe_parts = [str(project_name or '')]
+    for page in (pages or [])[:3]:
+        params = page.get('params') or {}
+        probe_parts.append(str(params.get('workflow_id') or params.get('workflow') or ''))
+        probe_parts.append((str(params.get('prompt') or '').splitlines() or [''])[0][:80])
+    joined = ' '.join(probe_parts)
+    low = joined.lower()
+    if '同人' in joined or 'doujin' in low:
+        return 'doujinshi'
+    if '条漫' in joined or 'webtoon' in low:
+        return 'webtoon'
+    return 'comic'
+
+
+def _read_gallery_image_summaries(db) -> list[dict]:
+    if db is None:
+        return []
+    if hasattr(db, 'list_gallery_summaries'):
+        return [r for r in db.list_gallery_summaries(exclude_video=True)]
+    return [gallery_summary(r) for r in db.list('gallery') if r.get('media_type') != 'video']
+
+
+def _get_dismissed_auto_projects(db) -> set[str]:
+    if db is None:
+        return set()
+    meta = db.get('settings', MANGA_SYNC_META_ID) or {}
+    return {str(p).strip() for p in (meta.get('dismissed_projects') or []) if str(p).strip()}
+
+
+def dismiss_auto_manga_project(db, project_name: str) -> None:
+    clean = str(project_name or '').strip()
+    if db is None or not clean:
+        return
+    dismissed = _get_dismissed_auto_projects(db)
+    if clean not in dismissed:
+        dismissed.add(clean)
+        db.save('settings', {'id': MANGA_SYNC_META_ID, 'dismissed_projects': sorted(dismissed)})
+
+
+def undismiss_auto_manga_project(db, project_name: str) -> None:
+    clean = str(project_name or '').strip()
+    if db is None or not clean:
+        return
+    dismissed = _get_dismissed_auto_projects(db)
+    if clean in dismissed:
+        dismissed.discard(clean)
+        db.save('settings', {'id': MANGA_SYNC_META_ID, 'dismissed_projects': sorted(dismissed)})
+
+
+def sync_completed_paged_projects(*, db) -> bool:
+    """Automatically materialize or refresh completed multi-page manga/doujinshi projects on the bookshelf.
+
+    Only triggers on project folders where >=2 image pages and >=75% of images carry explicit page
+    numbering (`params.page` / `params.page_number` or comic/doujinshi `第N页` page headers), leaving
+    loose work-in-progress illustration/panel folders in `suggested_projects` until manually published.
+    """
+    if db is None:
+        return False
+    rows = _read_gallery_image_summaries(db)
+    if not rows:
+        return False
+
+    by_project: dict[str, list[dict]] = {}
+    for row in rows:
+        proj = resolve_record_project(row)
+        if proj:
+            by_project.setdefault(proj, []).append(row)
+    if not by_project:
+        return False
+
+    existing_books = db.list('manga_books')
+    books_by_project: dict[str, list[dict]] = {}
+    for book in existing_books:
+        bproj = str(book.get('project') or book.get('auto_project') or '').strip()
+        if bproj:
+            books_by_project.setdefault(bproj, []).append(book)
+
+    dismissed = _get_dismissed_auto_projects(db)
+    changed = False
+
+    sorted_projects = sorted(
+        by_project.items(),
+        key=lambda kv: max((str(r.get('created_at') or '') for r in kv[1]), default=''),
+    )
+    for proj_name, proj_rows in sorted_projects:
+        if len(proj_rows) < 2 or proj_name in dismissed:
+            continue
+
+        explicitly_paged = [
+            r for r in proj_rows
+            if has_explicit_page_param(r.get('params')) is not None
+            or _MANGA_HEADER_PAGE_RE.search(
+                f"{(r.get('params') or {}).get('title') or ''} {((str((r.get('params') or {}).get('prompt') or '').splitlines()) or [''])[0]}"
+            )
+        ]
+        if len(explicitly_paged) < max(2, math.ceil(len(proj_rows) * 0.75)):
+            continue
+
+        ordered = sorted(proj_rows, key=manga_page_sort_key)
+        ordered_ids = [r['id'] for r in ordered[:MAX_MANGA_PAGES]]
+        if not ordered_ids:
+            continue
+
+        proj_books = books_by_project.get(proj_name) or []
+        if proj_books:
+            auto_book = next((b for b in proj_books if b.get('auto_managed') is True), None)
+            if auto_book and auto_book.get('page_ids') != ordered_ids:
+                prev_cover = str(auto_book.get('cover_id') or '')
+                next_cover = prev_cover if (prev_cover in ordered_ids and prev_cover != (auto_book.get('page_ids') or [''])[0]) else ordered_ids[0]
+                db.save('manga_books', {
+                    **auto_book,
+                    'page_ids': ordered_ids,
+                    'cover_id': next_cover,
+                    'project_latest_at': max((str(r.get('created_at') or '') for r in ordered), default=''),
+                })
+                changed = True
+            continue
+
+        kind = infer_manga_kind(proj_name, ordered)
+        first_order = str((ordered[0].get('params') or {}).get('reading_order') or '').strip().lower()
+        reading_mode = first_order if first_order in READING_MODES else default_reading_mode_for_kind(kind)
+        series, chapter_label = infer_series_and_chapter(proj_name, ordered)
+        latest_ts = max((str(r.get('created_at') or '') for r in ordered), default='')
+
+        record = {
+            'id': f'manga-auto-{uuid.uuid5(uuid.NAMESPACE_URL, proj_name).hex[:16]}',
+            'title': proj_name[:100],
+            'kind': kind,
+            'author': '',
+            'series': series,
+            'chapter_label': chapter_label,
+            'summary': '',
+            'project': proj_name,
+            'auto_project': proj_name,
+            'auto_managed': True,
+            'reading_mode': reading_mode,
+            'double_page': False,
+            'hide_pages_in_gallery': True,
+            'favorite': False,
+            'tags': ['自动成册'],
+            'cover_id': ordered_ids[0],
+            'page_ids': ordered_ids,
+            'project_latest_at': latest_ts,
+            **({'created_at': latest_ts} if latest_ts else {}),
+        }
+        db.save('manga_books', record)
+        changed = True
+
+    return changed
+
+
+def hydrate_manga_book(book: dict, *, db, include_pages: bool = True, summary_map: dict[str, dict] | None = None) -> dict:
     """Attach live gallery page summaries, cover URLs, and valid page counts to a manga_books record."""
     raw_ids = [str(pid).strip() for pid in (book.get('page_ids') or []) if str(pid).strip()]
     pages = []
     missing_count = 0
     for idx, pid in enumerate(raw_ids, start=1):
-        row = db.get('gallery', pid) if db is not None else None
-        if not row or row.get('media_type') == 'video':
-            missing_count += 1
-            continue
-        summary = gallery_summary(row)
+        if summary_map is not None:
+            base_summary = summary_map.get(pid)
+            if not base_summary or base_summary.get('media_type') == 'video':
+                missing_count += 1
+                continue
+            summary = dict(base_summary)
+        else:
+            row = db.get('gallery', pid) if db is not None else None
+            if not row or row.get('media_type') == 'video':
+                missing_count += 1
+                continue
+            summary = gallery_summary(row)
         summary['page_number'] = len(pages) + 1
         summary['source_slot'] = idx
         pages.append(summary)
@@ -139,9 +478,12 @@ def hydrate_manga_book(book: dict, *, db, include_pages: bool = True) -> dict:
     cover_id = str(book.get('cover_id') or '').strip()
     cover_page = next((p for p in pages if p['id'] == cover_id), None)
     if cover_page is None and cover_id and db is not None:
-        cover_row = db.get('gallery', cover_id)
-        if cover_row and cover_row.get('media_type') != 'video':
-            cover_page = gallery_summary(cover_row)
+        if summary_map is not None and cover_id in summary_map and summary_map[cover_id].get('media_type') != 'video':
+            cover_page = dict(summary_map[cover_id])
+        else:
+            cover_row = db.get('gallery', cover_id)
+            if cover_row and cover_row.get('media_type') != 'video':
+                cover_page = gallery_summary(cover_row)
     if cover_page is None and pages:
         cover_page = pages[0]
 
@@ -160,6 +502,7 @@ def hydrate_manga_book(book: dict, *, db, include_pages: bool = True) -> dict:
         'double_page': bool(book.get('double_page', False)),
         'hide_pages_in_gallery': bool(book.get('hide_pages_in_gallery', True)),
         'favorite': bool(book.get('favorite', False)),
+        'auto_managed': bool(book.get('auto_managed', False)),
         'tags': [str(t) for t in (book.get('tags') or []) if str(t).strip()],
         'cover_id': cover_page['id'] if cover_page else '',
         'cover_thumbnail_url': cover_page.get('thumbnail_url') if cover_page else None,
@@ -170,7 +513,10 @@ def hydrate_manga_book(book: dict, *, db, include_pages: bool = True) -> dict:
         'page_count': len(pages),
         'missing_page_count': missing_count,
         'created_at': book.get('created_at') or '',
-        'updated_at': book.get('updated_at') or book.get('created_at') or '',
+        'updated_at': (book.get('project_latest_at') if book.get('auto_managed') and book.get('project_latest_at') else None)
+        or book.get('updated_at')
+        or book.get('created_at')
+        or '',
     }
     if include_pages:
         out['pages'] = pages
@@ -220,24 +566,26 @@ def resolve_sibling_chapters(book: dict, all_books: list[dict]) -> tuple[dict | 
     return prev_book, next_book
 
 
-def discover_uncollected_manga(*, db) -> dict:
+def discover_uncollected_manga(*, db, summary_rows: list[dict] | None = None) -> dict:
     """Surface standalone composed manga pages and manga-oriented projects not yet bound into a volume."""
     if db is None:
         return {'uncollected_pages': [], 'suggested_projects': []}
 
     collected_ids = collect_all_book_page_ids(db)
     book_projects = {str(b.get('project') or '').strip() for b in db.list('manga_books') if b.get('project')}
-    rows = [r for r in db.list('gallery') if r.get('media_type') != 'video']
+    rows = list(summary_rows) if summary_rows is not None else _read_gallery_image_summaries(db)
     rows.sort(key=lambda r: (str(r.get('created_at') or ''), str(r.get('id') or '')), reverse=True)
 
-    uncollected_pages = []
+    uncollected_candidates = []
     by_project: dict[str, list[dict]] = {}
     for row in rows:
         proj = resolve_record_project(row)
         if proj:
             by_project.setdefault(proj, []).append(row)
         if row['id'] not in collected_ids and is_candidate_manga_asset(row):
-            uncollected_pages.append(gallery_summary(row))
+            uncollected_candidates.append(row)
+
+    uncollected_sorted = sorted(uncollected_candidates, key=manga_page_sort_key)
 
     suggested_projects = []
     for proj_name, proj_rows in by_project.items():
@@ -245,31 +593,32 @@ def discover_uncollected_manga(*, db) -> dict:
         if not uncollected_in_proj:
             continue
         has_manga_signal = is_manga_named_project(proj_name) or any(is_candidate_manga_asset(r) for r in uncollected_in_proj)
-        if not has_manga_signal and len(uncollected_in_proj) < 3:
+        if not has_manga_signal:
             continue
-        if proj_name in book_projects and not has_manga_signal:
+        if proj_name in book_projects and not any(is_candidate_manga_asset(r) for r in uncollected_in_proj):
             continue
-        ordered = sorted(uncollected_in_proj, key=lambda r: (str(r.get('created_at') or ''), str(r.get('id') or '')))
-        cover = gallery_summary(ordered[0])
-        inferred_kind = 'doujinshi' if ('同人' in proj_name or 'doujin' in proj_name.lower()) else (
-            'webtoon' if ('条漫' in proj_name or 'webtoon' in proj_name.lower()) else 'comic'
-        )
+        ordered = sorted(uncollected_in_proj, key=manga_page_sort_key)
+        cover = ordered[0]
+        inferred_kind = infer_manga_kind(proj_name, ordered)
+        series, chapter_label = infer_series_and_chapter(proj_name, ordered)
         suggested_projects.append({
             'project': proj_name,
             'inferred_kind': inferred_kind,
+            'series': series,
+            'chapter_label': chapter_label,
             'reading_mode': default_reading_mode_for_kind(inferred_kind),
             'page_count': len(ordered),
-            'page_ids': [r['id'] for r in ordered[:MAX_BOOKLET_PAGES]],
+            'page_ids': [r['id'] for r in ordered[:MAX_MANGA_PAGES]],
             'cover_thumbnail_url': cover.get('thumbnail_url'),
             'cover_preview_url': cover.get('preview_url'),
-            'is_manga_project': has_manga_signal,
+            'is_manga_project': True,
             'latest_at': proj_rows[0].get('created_at') or '',
         })
 
-    suggested_projects.sort(key=lambda item: (1 if item['is_manga_project'] else 0, item['latest_at']), reverse=True)
+    suggested_projects.sort(key=lambda item: (item['latest_at'], item['project']), reverse=True)
     return {
-        'uncollected_pages': uncollected_pages[:36],
-        'suggested_projects': suggested_projects[:12],
+        'uncollected_pages': uncollected_sorted[:48],
+        'suggested_projects': suggested_projects[:16],
     }
 
 
@@ -278,16 +627,16 @@ def _validate_and_normalize_page_ids(raw_page_ids, *, from_project: str = '', db
         clean_proj = normalize_project_name(from_project)
         if clean_proj:
             proj_rows = [
-                r for r in db.list('gallery')
-                if r.get('media_type') != 'video' and resolve_record_project(r) == clean_proj
+                r for r in _read_gallery_image_summaries(db)
+                if resolve_record_project(r) == clean_proj
             ]
-            proj_rows.sort(key=lambda r: (str(r.get('created_at') or ''), str(r.get('id') or '')))
-            raw_page_ids = [r['id'] for r in proj_rows[:MAX_BOOKLET_PAGES]]
+            proj_rows.sort(key=manga_page_sort_key)
+            raw_page_ids = [r['id'] for r in proj_rows[:MAX_MANGA_PAGES]]
 
     if not isinstance(raw_page_ids, list) or not raw_page_ids:
         raise ValueError('请至少选择 1 页图片编入漫画章节或同人志')
-    if len(raw_page_ids) > MAX_BOOKLET_PAGES:
-        raise ValueError(f'单册最多支持编排 {MAX_BOOKLET_PAGES} 页图片')
+    if len(raw_page_ids) > MAX_MANGA_PAGES:
+        raise ValueError(f'单册最多支持编排 {MAX_MANGA_PAGES} 页图片')
 
     valid_ids: list[str] = []
     seen_ids: set[str] = set()
@@ -323,6 +672,8 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
         reading_mode = default_reading_mode_for_kind(kind)
 
     project = normalize_project_name(body.get('project')) if 'project' in body else str(base.get('project') or '')
+    if project:
+        undismiss_auto_manga_project(db, project)
 
     if 'page_ids' in body or not existing:
         page_ids = _validate_and_normalize_page_ids(
@@ -347,6 +698,10 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
         raw_title = project or ('同人志新刊' if kind == 'doujinshi' else '条漫新章' if kind == 'webtoon' else '漫画新章节')
     title = raw_title[:100]
 
+    inferred_series, inferred_chapter = infer_series_and_chapter(project or title)
+    series_val = str(body.get('series') if 'series' in body else (base.get('series') or inferred_series)).strip()[:80]
+    chapter_val = str(body.get('chapter_label') if 'chapter_label' in body else (base.get('chapter_label') or inferred_chapter)).strip()[:40]
+
     cover_id = str(body.get('cover_id') if 'cover_id' in body else (base.get('cover_id') or '')).strip()
     if not cover_id or cover_id not in page_ids:
         cover_id = page_ids[0] if page_ids else ''
@@ -359,16 +714,21 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
     else:
         tags = []
 
+    auto_managed = bool(base.get('auto_managed', False))
+    if not existing or any(k in body for k in ('page_ids', 'cover_id', 'title', 'project')):
+        auto_managed = False
+
     record = {
         **base,
         'id': existing['id'] if existing else f'manga-{uuid.uuid4().hex[:16]}',
         'title': title,
         'kind': kind,
         'author': str(body.get('author') if 'author' in body else (base.get('author') or '')).strip()[:80],
-        'series': str(body.get('series') if 'series' in body else (base.get('series') or '')).strip()[:80],
-        'chapter_label': str(body.get('chapter_label') if 'chapter_label' in body else (base.get('chapter_label') or '')).strip()[:40],
+        'series': series_val,
+        'chapter_label': chapter_val,
         'summary': str(body.get('summary') if 'summary' in body else (base.get('summary') or '')).strip()[:800],
         'project': project,
+        'auto_managed': auto_managed,
         'reading_mode': reading_mode,
         'double_page': bool(body.get('double_page') if 'double_page' in body else base.get('double_page', False)),
         'hide_pages_in_gallery': bool(
@@ -448,8 +808,8 @@ def extract_cbz_entries(raw_bytes: bytes) -> tuple[dict, list[tuple[str, bytes]]
 
         if not image_infos:
             raise ValueError('CBZ 包内未找到有效图片页面（支持 PNG / JPG / WEBP）')
-        if len(image_infos) > MAX_BOOKLET_PAGES:
-            raise ValueError(f'单册最多支持导入 {MAX_BOOKLET_PAGES} 页图片（当前包内含 {len(image_infos)} 页）')
+        if len(image_infos) > MAX_MANGA_PAGES:
+            raise ValueError(f'单册最多支持导入 {MAX_MANGA_PAGES} 页图片（当前包内含 {len(image_infos)} 页）')
 
         image_infos.sort(key=lambda inf: natural_sort_key(inf.filename.replace('\\', '/')))
         pages: list[tuple[str, bytes]] = []

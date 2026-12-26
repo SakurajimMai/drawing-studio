@@ -3,6 +3,8 @@
  * single/double-page spread layout, RTL/LTR/Webtoon navigation, and reading progress persistence.
  */
 
+export const MAX_MANGA_PAGES = 300;
+
 export const MANGA_KINDS = [
   ['comic', '漫画章节'],
   ['doujinshi', '同人志刊物'],
@@ -23,9 +25,166 @@ export const READER_BACKGROUNDS = [
 
 export const MANGA_EXCLUSIVE_MODES = new Set(['studio_compose', 'webtoon_strip', 'manga_page']);
 export const MANGA_EXCLUSIVE_TAGS = new Set(['漫画拼版', '条漫长图', '漫画专属', '漫画页']);
+export const MANGA_EXCLUSIVE_WORKFLOWS = new Set(['doujinshi', 'comic', 'manga', 'webtoon']);
 export const MANGA_PROJECT_KEYWORDS = ['漫画', '同人', '条漫', '四格', '分镜', '本子', '新刊', 'manga', 'comic', 'doujin', 'webtoon'];
 
 export const PROGRESS_STORAGE_KEY = 'studio-manga-progress';
+
+const CN_DIGITS = {
+  零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4,
+  五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+};
+const CN_UNITS = { 十: 10, 百: 100, 千: 1000 };
+const UUID32_RE = /^[0-9a-f]{32}$/i;
+const CHAPTER_PROJECT_RE = /(第[零〇一二两三四五六七八九十百千\d]+\s*[话話幕章卷集回篇]|(?:vol|ep|ch|chapter)\.?\s*\d+)/i;
+const EXPLICIT_CN_PAGE_RE = /第\s*(\d{1,4})\s*[页頁]/;
+const EXPLICIT_P_TOKEN_RE = /(?:^|[\s·・|/_([-])(?:page\s*|p)0*(\d{1,4})(?:$|[\s·・|/_.\])-])/i;
+const MANGA_HEADER_PAGE_RE = /(同人志|同人本|漫画|条漫|第[零〇一二两三四五六七八九十百千\d]+\s*[话話幕章卷集回篇]).{0,48}第\s*\d{1,4}\s*[页頁]/;
+
+export function chineseNumeralToInt(token) {
+  const clean = String(token || '').trim();
+  if (!clean) return null;
+  const chars = Array.from(clean);
+  if (chars.length > 1 && chars.every(ch => Object.prototype.hasOwnProperty.call(CN_DIGITS, ch))) {
+    return chars.reduce((acc, ch) => acc * 10 + CN_DIGITS[ch], 0);
+  }
+  let total = 0;
+  let current = 0;
+  let matched = false;
+  for (const ch of chars) {
+    if (Object.prototype.hasOwnProperty.call(CN_DIGITS, ch)) {
+      current = CN_DIGITS[ch];
+      matched = true;
+    } else if (Object.prototype.hasOwnProperty.call(CN_UNITS, ch)) {
+      total += (current || 1) * CN_UNITS[ch];
+      current = 0;
+      matched = true;
+    } else {
+      return null;
+    }
+  }
+  return matched ? total + current : null;
+}
+
+export function naturalSortTokens(value) {
+  const parts = String(value || '').split(/(\d+|[零〇一二两三四五六七八九十百千]+)/);
+  const out = [];
+  for (const part of parts) {
+    if (!part) continue;
+    if (/^\d+$/.test(part)) {
+      out.push([0, Number(part)]);
+      continue;
+    }
+    const cn = chineseNumeralToInt(part);
+    if (cn !== null) {
+      out.push([0, cn]);
+    } else {
+      out.push([1, part.toLowerCase()]);
+    }
+  }
+  return out;
+}
+
+export function compareNaturalText(a, b) {
+  const ta = naturalSortTokens(a);
+  const tb = naturalSortTokens(b);
+  const len = Math.min(ta.length, tb.length);
+  for (let i = 0; i < len; i++) {
+    if (ta[i][0] !== tb[i][0]) return ta[i][0] - tb[i][0];
+    if (ta[i][1] < tb[i][1]) return -1;
+    if (ta[i][1] > tb[i][1]) return 1;
+  }
+  return ta.length - tb.length;
+}
+
+export function compareChapterOrder(a, b) {
+  const c1 = compareNaturalText(a?.chapter_label || '', b?.chapter_label || '');
+  if (c1 !== 0) return c1;
+  const c2 = String(a?.created_at || '').localeCompare(String(b?.created_at || ''));
+  if (c2 !== 0) return c2;
+  const c3 = compareNaturalText(a?.title || '', b?.title || '');
+  if (c3 !== 0) return c3;
+  return String(a?.id || '').localeCompare(String(b?.id || ''));
+}
+
+export function hasExplicitPageParam(params) {
+  if (!params || typeof params !== 'object') return null;
+  for (const key of ['page', 'page_number']) {
+    const val = params[key];
+    if (typeof val === 'boolean' || val === null || val === undefined || val === '') continue;
+    if (typeof val === 'number' && Number.isInteger(val) && val >= 1 && val <= 9999) {
+      return val;
+    }
+    const s = String(val).trim();
+    if (/^\d{1,4}$/.test(s)) {
+      const num = Number(s);
+      if (num >= 1 && num <= 9999) return num;
+    }
+  }
+  return null;
+}
+
+export function extractMangaPageNumber(item) {
+  if (!item || typeof item !== 'object' || item.media_type === 'video') return null;
+  const params = item.params || {};
+  const explicit = hasExplicitPageParam(params);
+  if (explicit !== null) return explicit;
+
+  for (const field of ['prompt', 'title']) {
+    const text = String(params[field] || '').trim();
+    if (!text) continue;
+    const firstLine = text.split(/\r?\n/, 1)[0].slice(0, 120);
+    const mCn = firstLine.match(EXPLICIT_CN_PAGE_RE);
+    if (mCn) {
+      const num = Number(mCn[1]);
+      if (num >= 1 && num <= 9999) return num;
+    }
+    const mP = firstLine.match(EXPLICIT_P_TOKEN_RE);
+    if (mP) {
+      const num = Number(mP[1]);
+      if (num >= 1 && num <= 9999) return num;
+    }
+  }
+  return null;
+}
+
+function extractHumanFilenameStem(item) {
+  const candidates = [item?.params?.source_filename, item?.filename];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    const leaf = clean.split(/[/\\]/).pop() || '';
+    const stem = leaf.replace(/\.[A-Za-z0-9]+$/, '');
+    if (stem && !UUID32_RE.test(stem)) return stem;
+  }
+  return '';
+}
+
+export function compareMangaPageOrder(a, b) {
+  const pa = extractMangaPageNumber(a);
+  const pb = extractMangaPageNumber(b);
+  if (pa !== null || pb !== null) {
+    if (pa === null) return 1;
+    if (pb === null) return -1;
+    if (pa !== pb) return pa - pb;
+  } else {
+    const sa = extractHumanFilenameStem(a);
+    const sb = extractHumanFilenameStem(b);
+    if (sa || sb) {
+      if (!sa) return 1;
+      if (!sb) return -1;
+      const cmpStem = compareNaturalText(sa, sb);
+      if (cmpStem !== 0) return cmpStem;
+    }
+  }
+  const tsCmp = String(a?.created_at || '').localeCompare(String(b?.created_at || ''));
+  if (tsCmp !== 0) return tsCmp;
+  return String(a?.id || '').localeCompare(String(b?.id || ''));
+}
+
+export function sortMangaPages(items) {
+  return Array.isArray(items) ? [...items].sort(compareMangaPageOrder) : [];
+}
 
 export function defaultReadingModeForKind(kind) {
   const clean = String(kind || 'comic').trim().toLowerCase();
@@ -48,21 +207,35 @@ export function readingModeBadge(mode) {
   return '日漫右翻 ←';
 }
 
-export function isMangaGalleryItem(item, hiddenBookPageIds = null) {
+export function isIntrinsicMangaItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.manga_only === true) return true;
+  if (item.media_type === 'video') return false;
+  const params = item.params || {};
+  const mode = String(params.mode || '').trim().toLowerCase();
+  if (MANGA_EXCLUSIVE_MODES.has(mode)) return true;
+  const tags = Array.isArray(item.tags) ? item.tags : [];
+  if (tags.some(t => MANGA_EXCLUSIVE_TAGS.has(String(t || '').trim()))) return true;
+  if (hasExplicitPageParam(params) !== null) return true;
+  const wf = String(params.workflow_id || params.workflow || '').trim().toLowerCase();
+  if (MANGA_EXCLUSIVE_WORKFLOWS.has(wf)) return true;
+  const firstPromptLine = String(params.prompt || '').split(/\r?\n/, 1)[0];
+  const headerText = `${params.title || ''} ${firstPromptLine}`;
+  return MANGA_HEADER_PAGE_RE.test(headerText);
+}
+
+export function isMangaGalleryItem(item, hiddenBookPageIds = null, visibleBookPageIds = null) {
   if (!item || typeof item !== 'object') return false;
   const id = String(item.id || '');
   if (hiddenBookPageIds && hiddenBookPageIds.has(id)) return true;
-  if (item.manga_only === true) return true;
-  if (item.media_type === 'video') return false;
-  const mode = String(item.params?.mode || '').trim().toLowerCase();
-  if (MANGA_EXCLUSIVE_MODES.has(mode)) return true;
-  const tags = Array.isArray(item.tags) ? item.tags : [];
-  return tags.some(t => MANGA_EXCLUSIVE_TAGS.has(String(t || '').trim()));
+  if (visibleBookPageIds && visibleBookPageIds.has(id)) return false;
+  return isIntrinsicMangaItem(item);
 }
 
 export function isCandidateMangaAsset(item) {
   if (!item || typeof item !== 'object' || item.media_type === 'video') return false;
-  if (isMangaGalleryItem(item)) return true;
+  if (isIntrinsicMangaItem(item)) return true;
+  if (extractMangaPageNumber(item) !== null) return true;
   const wf = String(item.params?.workflow_id || item.params?.workflow || '').trim().toLowerCase();
   if (wf.startsWith('comic-') || wf.startsWith('doujin-') || wf.startsWith('compose-') || wf.startsWith('studio-webtoon')) {
     return true;
@@ -71,6 +244,14 @@ export function isCandidateMangaAsset(item) {
   if (prompt.includes('<layout>') && prompt.includes('</box>')) return true;
   const tagText = (Array.isArray(item.tags) ? item.tags : []).join(' ').toLowerCase();
   return ['四格', '漫画', '同人', '条漫', '拼版', 'manga', 'comic', 'doujin'].some(kw => tagText.includes(kw));
+}
+
+export function isMangaNamedProject(name) {
+  const clean = String(name || '').trim();
+  const low = clean.toLowerCase();
+  if (!low) return false;
+  if (MANGA_PROJECT_KEYWORDS.some(kw => low.includes(kw))) return true;
+  return CHAPTER_PROJECT_RE.test(clean);
 }
 
 export function isWideLandscapePage(page) {

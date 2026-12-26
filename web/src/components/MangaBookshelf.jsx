@@ -8,13 +8,16 @@ import { Button, IconButton, Field, Empty, ErrorBox, Modal } from '../ui';
 import OrderedAssetChecklist from './studio/OrderedAssetChecklist';
 import MangaReader from './MangaReader';
 import {
+  MAX_MANGA_PAGES,
   MANGA_KINDS,
   MANGA_READING_MODES,
   defaultReadingModeForKind,
+  formatPageNumber,
   formatReadingProgressLabel,
   mangaKindLabel,
   readMangaProgressMap,
   readingModeBadge,
+  sortMangaPages,
 } from '../mangaUtils';
 
 export default function MangaBookshelf({
@@ -139,9 +142,11 @@ export default function MangaBookshelf({
   };
 
   const handleDeleteBook = async book => {
-    const msg = book.hide_pages_in_gallery
-      ? `确定将「${book.title}」移出漫画书架？\n（仅解除成册编排，${book.page_count} 张原图不会删除，将自动回到「画廊」视图）`
-      : `确定将「${book.title}」移出漫画书架？（不会删除原图文件）`;
+    const msg = book.auto_managed
+      ? `确定将《${book.title}》从漫画书架隐藏？\n（不会删除 ${book.page_count} 张原图文件；后续可在下方「待成册漫画项目」随时重新成册）`
+      : book.hide_pages_in_gallery
+        ? `确定将《${book.title}》移出漫画书架？\n（仅解除成册编排，${book.page_count} 张原图不会删除）`
+        : `确定将《${book.title}》移出漫画书架？（不会删除原图文件）`;
     if (!confirm(msg)) return;
     try {
       await remove(`/api/manga/${enc(book.id)}`);
@@ -165,9 +170,14 @@ export default function MangaBookshelf({
 
   const handleQuickReadProject = async projInfo => {
     try {
-      const res = await api(`/api/gallery?project=${enc(projInfo.project)}&media_type=image&order=asc&page=1&limit=200&paginated=true`);
-      const allImgs = (Array.isArray(res?.items) ? res.items : list(res)).filter(x => x.media_type !== 'video');
-      let imgs = allImgs;
+      const page1 = await api(`/api/gallery?project=${enc(projInfo.project)}&media_type=image&order=asc&page=1&limit=200&paginated=true`);
+      let allImgs = (Array.isArray(page1?.items) ? page1.items : list(page1)).filter(x => x.media_type !== 'video');
+      if (page1?.has_more && allImgs.length < MAX_MANGA_PAGES) {
+        const page2 = await api(`/api/gallery?project=${enc(projInfo.project)}&media_type=image&order=asc&page=2&limit=200&paginated=true`);
+        const more = (Array.isArray(page2?.items) ? page2.items : list(page2)).filter(x => x.media_type !== 'video');
+        allImgs = [...allImgs, ...more];
+      }
+      let imgs = sortMangaPages(allImgs);
       if (Array.isArray(projInfo.page_ids) && projInfo.page_ids.length) {
         const byId = new Map(allImgs.map(x => [x.id, x]));
         const matched = projInfo.page_ids.map(id => byId.get(id)).filter(Boolean);
@@ -177,31 +187,33 @@ export default function MangaBookshelf({
         setError(`项目「${projInfo.project}」下暂无可阅读的图片`);
         return;
       }
+      const pagesSlice = imgs.slice(0, MAX_MANGA_PAGES);
       setReadingBook({
         id: `adhoc-proj-${projInfo.project}`,
         title: projInfo.project,
         kind: projInfo.inferred_kind || 'comic',
         reading_mode: projInfo.reading_mode || 'rtl',
         double_page: false,
-        pages: imgs.slice(0, 64),
-        page_count: Math.min(64, imgs.length),
+        pages: pagesSlice,
+        page_count: pagesSlice.length,
       });
     } catch (e) {
       setError(e.message);
     }
   };
 
+  const orderedUncollectedPages = useMemo(() => sortMangaPages(uncollectedPages), [uncollectedPages]);
+
   const handleQuickReadUncollected = () => {
-    if (!uncollectedPages.length) return;
-    const chronological = [...uncollectedPages].reverse();
+    if (!orderedUncollectedPages.length) return;
     setReadingBook({
       id: 'adhoc-uncollected-pages',
-      title: `待整编漫画拼版原稿（${chronological.length} 页）`,
+      title: `待整编漫画原稿（${orderedUncollectedPages.length} 页）`,
       kind: 'comic',
-      reading_mode: chronological[0]?.params?.reading_order === 'ltr' ? 'ltr' : 'rtl',
+      reading_mode: orderedUncollectedPages[0]?.params?.reading_order === 'ltr' ? 'ltr' : 'rtl',
       double_page: false,
-      pages: chronological,
-      page_count: chronological.length,
+      pages: orderedUncollectedPages,
+      page_count: orderedUncollectedPages.length,
     });
   };
 
@@ -213,6 +225,119 @@ export default function MangaBookshelf({
       setBooks(old => old.map(b => (b.id === updated.id ? updated : b)));
     } catch {}
   }, [readingBook?.id]);
+
+  const hasDiscovery = suggestedProjects.length > 0 || orderedUncollectedPages.length > 0;
+
+  const discoverySection = hasDiscovery ? (
+    <section className="manga-discovery-panel">
+      <div className="row between wrap" style={{ gap: '8px' }}>
+        <div>
+          <h3>待成册漫画项目与散页原稿</h3>
+          <p className="muted small">
+            检测到尚未编入书架的漫画项目文件夹或散页，可直接开启阅读模式或一键上架成册。
+          </p>
+        </div>
+        {orderedUncollectedPages.length > 0 && (
+          <div className="row wrap" style={{ gap: '6px' }}>
+            <Button className="mini-btn" onClick={handleQuickReadUncollected}>
+              <BookOpen size={13} />
+              速读散页 ({orderedUncollectedPages.length} 页)
+            </Button>
+            <Button
+              className="mini-btn"
+              onClick={() =>
+                setEditorModal({
+                  mode: 'create',
+                  initial: {
+                    title: orderedUncollectedPages[0]?.project || '漫画新章节',
+                    project: orderedUncollectedPages[0]?.project || '',
+                    kind: 'comic',
+                    reading_mode: orderedUncollectedPages[0]?.params?.reading_order === 'ltr' ? 'ltr' : 'rtl',
+                    page_ids: orderedUncollectedPages.map(p => p.id),
+                    seedItems: orderedUncollectedPages,
+                  },
+                })
+              }
+            >
+              <BookPlus size={13} />
+              将 {orderedUncollectedPages.length} 页打包上架
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {orderedUncollectedPages.length > 0 && (
+        <div className="manga-loose-preview-strip" aria-label="待整编漫画散页预览">
+          {orderedUncollectedPages.slice(0, 6).map((pg, idx) => (
+            <button
+              key={pg.id}
+              type="button"
+              className="manga-loose-thumb"
+              onClick={handleQuickReadUncollected}
+              title={pg.params?.title || pg.params?.prompt || formatPageNumber(idx + 1)}
+            >
+              <img src={pg.thumbnail_url || pg.preview_url || pg.url} alt={formatPageNumber(idx + 1)} loading="lazy" />
+              <span>{formatPageNumber(idx + 1)}</span>
+            </button>
+          ))}
+          {orderedUncollectedPages.length > 6 && (
+            <button type="button" className="manga-loose-more" onClick={handleQuickReadUncollected}>
+              +{orderedUncollectedPages.length - 6} 页
+            </button>
+          )}
+        </div>
+      )}
+
+      {suggestedProjects.length > 0 && (
+        <div className="manga-suggested-grid">
+          {suggestedProjects.map(proj => (
+            <div key={proj.project} className="manga-suggested-card">
+              <div className="manga-suggested-info">
+                {proj.cover_thumbnail_url ? (
+                  <img src={proj.cover_thumbnail_url} alt={proj.project} loading="lazy" />
+                ) : (
+                  <div className="manga-suggested-icon">
+                    <FolderOpen size={20} />
+                  </div>
+                )}
+                <div className="manga-suggested-meta">
+                  <strong title={proj.project}>{proj.project}</strong>
+                  <small className="muted">
+                    {mangaKindLabel(proj.inferred_kind)} · 共 {proj.page_count} 页未成册图片
+                  </small>
+                </div>
+              </div>
+              <div className="manga-suggested-actions">
+                <Button className="mini-btn" onClick={() => handleQuickReadProject(proj)}>
+                  直接阅读
+                </Button>
+                <Button
+                  primary
+                  className="mini-btn"
+                  onClick={() =>
+                    setEditorModal({
+                      mode: 'create',
+                      initial: {
+                        title: proj.project,
+                        project: proj.project,
+                        series: proj.series || '',
+                        chapter_label: proj.chapter_label || '',
+                        kind: proj.inferred_kind || 'comic',
+                        reading_mode: proj.reading_mode || 'rtl',
+                        page_ids: proj.page_ids,
+                      },
+                    })
+                  }
+                >
+                  一键成册
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  ) : null;
 
   return (
     <div className="stack">
@@ -278,31 +403,37 @@ export default function MangaBookshelf({
 
       {/* Published Manga Chapters & Doujinshi Bookshelf Grid */}
       {!books.length && !loading && !error ? (
-        <div className="manga-empty-shelf">
-          <BookOpen size={34} className="muted" />
-          <strong>漫画与同人志书架暂无成册作品</strong>
-          <p className="muted small">
-            完成的漫画章节与同人志与单图「画廊」独立分开管理。你可以点击「新建章节 / 同人志」编排已有原稿、直接导入 .CBZ 漫画包，或在「绘图 → 创作工坊」合成后一键上架阅读。
-          </p>
-          <div className="row wrap" style={{ gap: '8px', justifyContent: 'center', marginTop: '4px' }}>
-            <Button primary onClick={() => setEditorModal({ mode: 'create' })}>
-              <BookPlus size={15} />
-              新建漫画章节 / 同人志
-            </Button>
-            <Button onClick={() => setCbzModalOpen(true)}>
-              <FileArchive size={15} />
-              导入 .CBZ 漫画包
-            </Button>
-            {onOpenCreativeStudio && (
-              <Button onClick={onOpenCreativeStudio}>
-                <Sparkles size={15} />
-                前往绘图创作工坊
-              </Button>
+        <>
+          {discoverySection}
+          <div className="manga-empty-shelf">
+            <BookOpen size={32} className="muted" />
+            <strong>{hasDiscovery ? '书架尚无正式成册刊物，可一键上架上方待成册作品' : '漫画与同人志书架暂无成册作品'}</strong>
+            <p className="muted small">
+              完成的漫画章节与同人志与单图「画廊」独立分开管理。你可以点击「新建章节 / 同人志」编排已有原稿、直接导入 .CBZ 漫画包，或在「绘图 → 创作工坊」合成后一键上架阅读。
+            </p>
+            {!hasDiscovery && (
+              <div className="row wrap" style={{ gap: '8px', justifyContent: 'center', marginTop: '4px' }}>
+                <Button primary onClick={() => setEditorModal({ mode: 'create' })}>
+                  <BookPlus size={15} />
+                  新建漫画章节 / 同人志
+                </Button>
+                <Button onClick={() => setCbzModalOpen(true)}>
+                  <FileArchive size={15} />
+                  导入 .CBZ 漫画包
+                </Button>
+                {onOpenCreativeStudio && (
+                  <Button onClick={onOpenCreativeStudio}>
+                    <Sparkles size={15} />
+                    前往绘图创作工坊
+                  </Button>
+                )}
+              </div>
             )}
           </div>
-        </div>
+        </>
       ) : (
-        <div className="manga-shelf-grid">
+        <>
+          <div className="manga-shelf-grid">
           {books.map(book => {
             const prog = progressMap[book.id];
             const progLabel = formatReadingProgressLabel(prog, book.page_count);
@@ -367,15 +498,30 @@ export default function MangaBookshelf({
 
                 <div className="manga-book-body">
                   <div className="manga-book-meta-top">
-                    {book.chapter_label && <span className="manga-vol-chip">{book.chapter_label}</span>}
+                    {book.chapter_label && book.chapter_label !== mangaKindLabel(book.kind) && (
+                      <span className="manga-vol-chip">{book.chapter_label}</span>
+                    )}
                     {book.series && <span className="muted small truncate">{book.series}</span>}
                   </div>
                   <h3 className="manga-book-title" title={book.title}>
                     {book.title}
                   </h3>
                   <div className="manga-book-sub muted small">
-                    <span className="truncate">{book.author || book.project || 'Drawing Studio'}</span>
-                    <span>· {progLabel}</span>
+                    {(() => {
+                      const subMeta =
+                        book.author ||
+                        (book.project && book.project !== book.title && book.project !== book.series
+                          ? book.project
+                          : '');
+                      return subMeta ? (
+                        <>
+                          <span className="truncate">{subMeta}</span>
+                          <span>· {progLabel}</span>
+                        </>
+                      ) : (
+                        <span>{progLabel}</span>
+                      );
+                    })()}
                   </div>
 
                   <div className="manga-book-actions">
@@ -409,94 +555,9 @@ export default function MangaBookshelf({
               </article>
             );
           })}
-        </div>
-      )}
-
-      {/* Smart Discovery: Uncollected Manga Projects & Composed Pages */}
-      {(suggestedProjects.length > 0 || uncollectedPages.length > 0) && (
-        <section className="manga-discovery-panel">
-          <div className="row between wrap" style={{ gap: '8px' }}>
-            <div>
-              <h3>待成册漫画项目与拼版单页</h3>
-              <p className="muted small">
-                检测到尚未编入书架的漫画拼版页或漫画项目文件夹，可直接开启阅读模式或一键上架成册。
-              </p>
-            </div>
-            {uncollectedPages.length > 0 && (
-              <div className="row wrap" style={{ gap: '6px' }}>
-                <Button className="mini-btn" onClick={handleQuickReadUncollected}>
-                  <BookOpen size={13} />
-                  速读散页 ({uncollectedPages.length} 页)
-                </Button>
-                <Button
-                  className="mini-btn"
-                  onClick={() =>
-                    setEditorModal({
-                      mode: 'create',
-                      initial: {
-                        title: uncollectedPages[0]?.project || '漫画拼版新章节',
-                        project: uncollectedPages[0]?.project || '',
-                        kind: 'comic',
-                        reading_mode: uncollectedPages[0]?.params?.reading_order === 'ltr' ? 'ltr' : 'rtl',
-                        page_ids: [...uncollectedPages].reverse().map(p => p.id),
-                      },
-                    })
-                  }
-                >
-                  <BookPlus size={13} />
-                  将 {uncollectedPages.length} 页打包上架
-                </Button>
-              </div>
-            )}
           </div>
-
-          {suggestedProjects.length > 0 && (
-            <div className="manga-suggested-grid">
-              {suggestedProjects.map(proj => (
-                <div key={proj.project} className="manga-suggested-card">
-                  {proj.cover_thumbnail_url ? (
-                    <img src={proj.cover_thumbnail_url} alt={proj.project} loading="lazy" />
-                  ) : (
-                    <div className="manga-suggested-icon">
-                      <FolderOpen size={20} />
-                    </div>
-                  )}
-                  <div className="grow" style={{ minWidth: 0 }}>
-                    <strong className="truncate" style={{ display: 'block', fontSize: '13px' }}>
-                      {proj.project}
-                    </strong>
-                    <small className="muted">
-                      {mangaKindLabel(proj.inferred_kind)} · 共 {proj.page_count} 页未成册图片
-                    </small>
-                  </div>
-                  <div className="row" style={{ gap: '6px', flexShrink: 0 }}>
-                    <Button className="mini-btn" onClick={() => handleQuickReadProject(proj)}>
-                      直接阅读
-                    </Button>
-                    <Button
-                      primary
-                      className="mini-btn"
-                      onClick={() =>
-                        setEditorModal({
-                          mode: 'create',
-                          initial: {
-                            title: proj.project,
-                            project: proj.project,
-                            kind: proj.inferred_kind || 'comic',
-                            reading_mode: proj.reading_mode || 'rtl',
-                            page_ids: proj.page_ids,
-                          },
-                        })
-                      }
-                    >
-                      一键成册
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+          {discoverySection}
+        </>
       )}
 
       {editorModal && (
@@ -610,8 +671,17 @@ export function MangaEditorModal({
     setLoadingPool(true);
     try {
       const qProj = targetProj ? `&project=${enc(targetProj)}` : '';
-      const res = await api(`/api/gallery?media_type=image&order=${sortOrder}&page=1&limit=200&paginated=true${qProj}`);
-      const rows = (Array.isArray(res?.items) ? res.items : list(res)).filter(x => x.media_type !== 'video');
+      const fetchOrder = sortOrder === 'asc' ? 'asc' : 'desc';
+      const res = await api(`/api/gallery?media_type=image&order=${fetchOrder}&page=1&limit=200&paginated=true${qProj}`);
+      let rows = (Array.isArray(res?.items) ? res.items : list(res)).filter(x => x.media_type !== 'video');
+      if (targetProj && res?.has_more && rows.length < MAX_MANGA_PAGES) {
+        const res2 = await api(`/api/gallery?media_type=image&order=${fetchOrder}&page=2&limit=200&paginated=true${qProj}`);
+        const more = (Array.isArray(res2?.items) ? res2.items : list(res2)).filter(x => x.media_type !== 'video');
+        rows = [...rows, ...more];
+      }
+      if (sortOrder === 'asc') {
+        rows = sortMangaPages(rows);
+      }
       for (const item of rows) if (item?.id) cacheRef.current.set(item.id, item);
       setCandidatePool(rows);
     } catch (e) {
@@ -663,7 +733,7 @@ export function MangaEditorModal({
 
   const handleLoadWholeProject = () => {
     if (!candidatePool.length) return;
-    const ids = candidatePool.slice(0, 64).map(x => x.id);
+    const ids = candidatePool.slice(0, MAX_MANGA_PAGES).map(x => x.id);
     setPageIds(ids);
     if (!coverId || !ids.includes(coverId)) setCoverId(ids[0] || '');
     if (filterProject && !project) setProject(filterProject);
@@ -832,10 +902,10 @@ export function MangaEditorModal({
                 style={{ height: '34px', padding: '4px 9px', fontSize: '12px', width: 'auto' }}
               >
                 <option value="desc">最新优先</option>
-                <option value="asc">时间正序 (P01→Pn)</option>
+                <option value="asc">智能页序 (P01→Pn)</option>
               </select>
               <Button className="mini-btn" disabled={!candidatePool.length} onClick={handleLoadWholeProject}>
-                载入当前列表全部 ({Math.min(64, candidatePool.length)} 页)
+                载入当前列表全部 ({Math.min(MAX_MANGA_PAGES, candidatePool.length)} 页)
               </Button>
               {pageIds.length > 0 && (
                 <Button className="mini-btn" onClick={() => setPageIds([])}>

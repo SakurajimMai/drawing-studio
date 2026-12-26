@@ -138,7 +138,16 @@ export default function MangaReader({
     [initialPageIndex],
   );
 
+  const [loadedBookId, setLoadedBookId] = useState(() => book?.id);
   const [pageIndex, setPageIndex] = useState(() => resolveStartPage(book));
+  if (book?.id !== loadedBookId) {
+    setLoadedBookId(book?.id);
+    setReadingMode(book?.reading_mode || 'rtl');
+    setDoublePage(Boolean(book?.double_page));
+    setZoom(1);
+    setEndToast(false);
+    setPageIndex(resolveStartPage(book));
+  }
   const [stageSize, setStageSize] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 360,
     height: typeof window !== 'undefined' ? window.innerHeight : 640,
@@ -156,8 +165,11 @@ export default function MangaReader({
     const el = stageRef.current;
     if (!el) return undefined;
     const syncSize = () => {
-      const w = el.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 360);
-      const h = el.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 640);
+      const rawW = el.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 360);
+      const rawH = el.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 640);
+      const isWideDesktop = rawW >= 769;
+      const w = isWideDesktop ? Math.max(320, rawW - 20) : rawW;
+      const h = isWideDesktop ? Math.max(240, rawH - 124) : rawH;
       setStageSize(prev => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
     };
     syncSize();
@@ -201,12 +213,7 @@ export default function MangaReader({
   }, []);
 
   useEffect(() => {
-    setReadingMode(book?.reading_mode || 'rtl');
-    setDoublePage(Boolean(book?.double_page));
-    setZoom(1);
-    setEndToast(false);
     const startIdx = resolveStartPage(book);
-    setPageIndex(startIdx);
     requestAnimationFrame(() => {
       if ((book?.reading_mode || 'rtl') === 'webtoon' && webtoonRefs.current[startIdx]) {
         webtoonRefs.current[startIdx].scrollIntoView({ block: 'start' });
@@ -214,7 +221,7 @@ export default function MangaReader({
         stageRef.current.scrollTo?.({ top: 0, left: 0 });
       }
     });
-  }, [book?.id]);
+  }, [book?.id, resolveStartPage]);
 
   const isWebtoon = readingMode === 'webtoon';
   const isWebtoonRef = useRef(isWebtoon);
@@ -232,11 +239,13 @@ export default function MangaReader({
 
   // Save reading progress whenever active page changes
   useEffect(() => {
-    if (!book?.id || !totalPages) return;
-    const effectiveIdx = activeSpread ? activeSpread.pageIndices[activeSpread.pageIndices.length - 1] : pageIndex;
+    if (!book?.id || book.id !== loadedBookId || !totalPages) return;
+    const spreadIndices = activeSpread?.pageIndices || [pageIndex];
+    const reachedEnd = spreadIndices.includes(totalPages - 1);
+    const effectiveIdx = reachedEnd ? totalPages - 1 : spreadIndices[0];
     saveMangaReadingProgress(book.id, effectiveIdx, totalPages);
     onProgressSaved?.();
-  }, [book?.id, pageIndex, activeSpread, totalPages]);
+  }, [book?.id, loadedBookId, pageIndex, activeSpread, totalPages]);
 
   // Preload upcoming 2 spreads/pages for instant zero-flicker page turns
   useEffect(() => {
@@ -548,7 +557,9 @@ export default function MangaReader({
           <div className="manga-reader-title-block">
             <div className="row" style={{ gap: '6px', minWidth: 0 }}>
               <span className="manga-kind-tag hide-xs">{mangaKindLabel(book?.kind)}</span>
-              {book?.chapter_label && <span className="manga-chapter-tag">{book.chapter_label}</span>}
+              {book?.chapter_label && book.chapter_label !== mangaKindLabel(book?.kind) && (
+                <span className="manga-chapter-tag">{book.chapter_label}</span>
+              )}
               <strong className="truncate">{book?.title || '漫画阅读'}</strong>
             </div>
             <span className="manga-page-indicator">{pageCounterText}</span>

@@ -5,18 +5,23 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
   buildReaderSpreads,
+  chineseNumeralToInt,
+  compareChapterOrder,
   computeReaderPageDimensions,
   computeWebtoonColumnWidth,
+  extractMangaPageNumber,
   findSpreadIndexForPage,
   formatReadingProgressLabel,
   isCandidateMangaAsset,
   isMangaGalleryItem,
+  isMangaNamedProject,
   orderSpreadForDirection,
   readMangaProgressMap,
   resolveKeyNavigation,
   resolvePagedTapZone,
   resolveSwipeNavigation,
   saveMangaReadingProgress,
+  sortMangaPages,
 } from './mangaUtils.js';
 import { demoApi, resetDemoState } from './demoApi.js';
 
@@ -260,6 +265,7 @@ test('UI styling guards: buttons prevent vertical CJK character wrapping and Gal
 
   const readerJsx = fs.readFileSync(path.join(ROOT, 'web/src/components/MangaReader.jsx'), 'utf8');
   assert.ok(!readerJsx.includes('transform: `scale('), 'MangaReader must not use CSS transform: scale() which clips negative scroll bounds');
+  assert.match(readerJsx, /loadedBookId/, 'MangaReader must guard cross-chapter progress effect with synchronous loadedBookId tracking');
 
   const galleryJsx = fs.readFileSync(path.join(ROOT, 'web/src/pages/Gallery.jsx'), 'utf8');
   assert.match(galleryJsx, /插画与视频/);
@@ -268,4 +274,45 @@ test('UI styling guards: buttons prevent vertical CJK character wrapping and Gal
 
   const tasksJsx = fs.readFileSync(path.join(ROOT, 'web/src/pages/Tasks.jsx'), 'utf8');
   assert.match(tasksJsx, /tasks-filter-bar/);
+});
+
+test('sortMangaPages, Chinese numeral chapter ordering, and explicit params.page separation handle reverse-timestamp imports', () => {
+  assert.equal(chineseNumeralToInt('一'), 1);
+  assert.equal(chineseNumeralToInt('二'), 2);
+  assert.equal(chineseNumeralToInt('三'), 3);
+  assert.equal(chineseNumeralToInt('十'), 10);
+  assert.equal(chineseNumeralToInt('十二'), 12);
+  assert.equal(chineseNumeralToInt('二十四'), 24);
+
+  // Reverse-timestamp pages (Page 32 imported earliest, Page 1 imported latest) must sort P01 -> P32
+  const reversedPages = [
+    { id: 'back', created_at: '2026-12-26T03:48:44Z', params: { page: 32, title: '同人志 · 第14话 · 第2页', prompt: '《测试》全彩同人志 第32页' } },
+    { id: 'mid', created_at: '2026-12-26T03:51:49Z', params: { page: 7, title: '同人志 · 第3话 · 第1页', prompt: '《测试》全彩同人志 第7页' } },
+    { id: 'cover', created_at: '2026-12-26T03:52:20Z', params: { page: 1, title: '同人志 · 封面', prompt: '《测试》全彩同人志 第1页' } },
+  ];
+  assert.equal(extractMangaPageNumber(reversedPages[1]), 7);
+  assert.deepEqual(sortMangaPages(reversedPages).map(p => p.id), ['cover', 'mid', 'back']);
+
+  // Prompt-only page numbers without params.page
+  const promptNumbered = [
+    { id: 'p3', created_at: '2026-12-26T08:07:16Z', params: { prompt: '《长篇漫画》第一幕 第24页' } },
+    { id: 'p1', created_at: '2026-12-26T08:08:12Z', params: { prompt: '《长篇漫画》第一幕 第1页' } },
+    { id: 'p2', created_at: '2026-12-26T08:08:09Z', params: { prompt: '《长篇漫画》第一幕 第2页' } },
+  ];
+  assert.deepEqual(sortMangaPages(promptNumbered).map(p => p.id), ['p1', 'p2', 'p3']);
+
+  // Explicit params.page items are classified as manga, while hide_pages_in_gallery=false (visibleBookIds) overrides
+  assert.equal(isMangaGalleryItem(reversedPages[2]), true);
+  assert.equal(isMangaGalleryItem(reversedPages[2], new Set(), new Set(['cover'])), false);
+  assert.equal(isMangaNamedProject('少妇故事·第一幕'), true);
+  assert.equal(isMangaNamedProject('人物立绘合集'), false);
+
+  // Chinese numeral chapter sorting (Unicode '三' < '二', but numeric order must be 第一幕 < 第二幕 < 第三幕 < 第十幕)
+  const chapters = [
+    { id: 'c10', chapter_label: '第十幕', created_at: '2026-12-26T01:00:00Z' },
+    { id: 'c3', chapter_label: '第三幕', created_at: '2026-12-26T02:00:00Z' },
+    { id: 'c2', chapter_label: '第二幕', created_at: '2026-12-26T03:00:00Z' },
+    { id: 'c1', chapter_label: '第一幕', created_at: '2026-12-26T04:00:00Z' },
+  ];
+  assert.deepEqual([...chapters].sort(compareChapterOrder).map(c => c.id), ['c1', 'c2', 'c3', 'c10']);
 });
