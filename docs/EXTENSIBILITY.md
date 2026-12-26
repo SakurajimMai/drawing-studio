@@ -19,7 +19,7 @@ flowchart TD
   end
 
   subgraph Backend["FastAPI 控制面 (backend)"]
-    MainApp["main.py + routers/*\n(应用入口、鉴权中间件与 9 个领域路由模块)"]
+    MainApp["main.py + routers/*\n(应用入口、鉴权中间件与 10 个领域路由模块)"]
     ExtMgr["extensions.py (ExtensionManager)\n(JSON 声明式扩展清单 + Python 插件沙箱)"]
     WfEngine["workflows.py + workflow_engine/*\n(ui_schema 引擎 / 加载器注册表 / Graph Mutator / 分区与H3适配)"]
     StudioEngine["creative_studio.py + studio_engine/*\n(蓝图与拼版模板注册表 / 拆镜引擎 / 网点嵌字 / CBZ 导出)"]
@@ -48,7 +48,7 @@ flowchart TD
 
 | 层级 | 模块路径 | 核心职责 |
 | :--- | :--- | :--- |
-| **后端入口与路由** | `backend/main.py`、`backend/routers/` | `main.py` 聚焦生命周期、鉴权与状态容器；领域路由拆分为 `auth_settings.py`、`oauth_routes.py`、`runtime_routes.py`、`llm_routes.py`、`models_routes.py`、`tasks_workflows_routes.py`、`gallery_routes.py`、`openai_compat.py`、`extensions_routes.py` |
+| **后端入口与路由** | `backend/main.py`、`backend/routers/` | `main.py` 聚焦生命周期、鉴权与状态容器；领域路由拆分为 `auth_settings.py`、`oauth_routes.py`、`runtime_routes.py`、`llm_routes.py`、`models_routes.py`、`tasks_workflows_routes.py`、`gallery_routes.py`、`manga_routes.py`、`openai_compat.py`、`extensions_routes.py` |
 | **插件与扩展中心** | `backend/extensions.py` | `ExtensionManager` 与 `ExtensionContext`：扫描 `extensions/*.json`、`data/extensions/*.json` 与 `plugins/*.py`、`data/plugins/*.py`，提供故障隔离、注册回滚与热重载 |
 | **工作流编译引擎** | `backend/workflows.py`、`backend/workflow_engine/` | `schema.py`（`ui_schema` 推导与参数注入）、`registry.py`（加载器节点映射与 `WorkflowMutator`）、`ui_converter.py`、`regional.py`、`h3_video.py`、`seedvr2.py`、`node_adapters.py`、`builtins.py` |
 | **创作工坊引擎** | `backend/creative_studio.py`、`backend/studio_engine/` | `blueprints.py`（动态流水线蓝图与拼版版式注册表）、`storyboard.py`（0-CU 本地结构化与 LLM 拆镜）、`compositor.py`（半色调网点滤镜与气泡嵌字）、`exporters.py`（`ComicInfo.xml` 标准 `.cbz` 与条漫长图） |

@@ -546,41 +546,53 @@ export default function Tasks({ tasks, models, workflows = [], runtime, refresh,
       </div>
 
       {/* Filters toolbar */}
-      <div className="row between wrap" style={{ gap: '8px' }}>
-        <div className="chips">
-          {[
-            ['', '全部'],
-            ['active', `进行中${activeCount ? ` (${activeCount})` : ''}`],
-            ['completed', '已完成'],
-            ['failed', '失败'],
-          ].map(([v, label]) => (
-            <button key={v || 'all'} type="button" className={statusFilter === v ? 'selected' : ''} onClick={() => { setStatusFilter(v); setPage(1); }}>
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <div className="row" style={{ gap: '6px' }}>
-          <div className="chips">
+      <div className="tasks-filter-bar">
+        <div className="tasks-filter-top">
+          <div className="chips scroll" role="tablist" aria-label="任务状态筛选">
             {[
-              ['', '全部类型'],
-              ['video', '视频'],
-              ['image', '图片'],
-              ['refine', '精修'],
+              ['', '全部'],
+              ['active', `进行中${activeCount ? ` (${activeCount})` : ''}`],
+              ['completed', '已完成'],
+              ['failed', '失败'],
             ].map(([v, label]) => (
-              <button key={v || 'all-kind'} type="button" className={kindFilter === v ? 'selected' : ''} onClick={() => { setKindFilter(v); setPage(1); }}>
+              <button key={v || 'all'} type="button" className={statusFilter === v ? 'selected' : ''} onClick={() => { setStatusFilter(v); setPage(1); }}>
                 {label}
               </button>
             ))}
           </div>
-          <Button onClick={() => setShowExtraFilters(v => !v)}>
-            <SlidersHorizontal size={15} />
-            筛选
-          </Button>
-          <Button onClick={() => { load(); refresh(['tasks', 'runtime']); }}>
-            <RefreshCw size={15} />
-            刷新
-          </Button>
+
+          <div className="tasks-filter-actions">
+            <Button
+              className={`tasks-action-btn ${showExtraFilters || model || date ? 'active-chip' : ''}`}
+              aria-expanded={showExtraFilters}
+              aria-label="筛选任务"
+              onClick={() => setShowExtraFilters(v => !v)}
+            >
+              <SlidersHorizontal size={15} />
+              <span className="tasks-action-label">筛选</span>
+            </Button>
+            <Button
+              className="tasks-action-btn"
+              aria-label="刷新任务"
+              onClick={() => { load(); refresh(['tasks', 'runtime']); }}
+            >
+              <RefreshCw size={15} />
+              <span className="tasks-action-label">刷新</span>
+            </Button>
+          </div>
+        </div>
+
+        <div className="chips scroll tasks-kind-chips" role="tablist" aria-label="任务类型筛选">
+          {[
+            ['', '全部类型'],
+            ['video', '视频'],
+            ['image', '图片'],
+            ['refine', '精修'],
+          ].map(([v, label]) => (
+            <button key={v || 'all-kind'} type="button" className={kindFilter === v ? 'selected' : ''} onClick={() => { setKindFilter(v); setPage(1); }}>
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 

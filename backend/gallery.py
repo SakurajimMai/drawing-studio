@@ -149,7 +149,7 @@ class Gallery:
             tmp_prev.unlink(missing_ok=True)
             raise
 
-    async def archive(self, task_id, content, filename, params, parent_id=None, project=None):
+    async def archive(self, task_id, content, filename, params, parent_id=None, project=None, *, tags=None, manga_only=False):
         image_id = uuid.uuid4().hex
         suffix = Path(filename).suffix.lower()
         video = suffix in VIDEO_SUFFIXES
@@ -182,6 +182,7 @@ class Gallery:
             thumbnail.unlink(missing_ok=True)
             preview.unlink(missing_ok=True)
             raise
+        init_tags = [str(t).strip() for t in (tags or []) if str(t).strip()]
         record = self.db.save('gallery', {
             'id': image_id, 'task_id': task_id, 'filename': destination.name,
             'local_path': str(destination), 'local_cached': True,
@@ -190,7 +191,8 @@ class Gallery:
             'mime_type': mimetypes.guess_type(destination.name)[0] or 'application/octet-stream',
             'duration': duration,
             'params': params_copy, 'parent_id': parent_id, 'favorite': False,
-            'tags': [], 'project': project_name, 'album': project_name,
+            'tags': init_tags, 'project': project_name, 'album': project_name,
+            **({'manga_only': True} if manga_only else {}),
             'drive_file_id': None, 'drive_parent_id': None, 'archive_status': 'pending',
             'url': '/api/gallery/' + image_id + '/download',
             'thumbnail_url': '/api/gallery/' + image_id + '/thumbnail',
@@ -724,7 +726,10 @@ class Gallery:
         limit=None,
         paginated=False,
         include_workflow=False,
+        exclude_manga=False,
     ):
+        from .manga import collect_hidden_manga_page_ids, is_manga_gallery_item
+
         effective_project = UNASSIGNED_PROJECT if project == UNASSIGNED_PROJECT else (normalize_project_name(project) if project else normalize_project_name(album))
         target_ids = None
         if model:
@@ -737,6 +742,7 @@ class Gallery:
         use_pagination = paginated or page is not None or limit is not None
         page_num = max(1, int(page or 1)) if use_pagination else None
         page_size = max(1, min(200, int(limit or 36))) if use_pagination else None
+        hidden_ids = collect_hidden_manga_page_ids(self.db) if exclude_manga else None
 
         if hasattr(self.db, 'query_gallery'):
             res = self.db.query_gallery(
@@ -752,10 +758,14 @@ class Gallery:
                 page=page_num,
                 limit=page_size,
                 include_workflow=include_workflow,
+                exclude_manga=bool(exclude_manga),
+                hidden_book_page_ids=hidden_ids,
             )
             items, total = res['items'], res['total']
         else:
             result = self.db.list('gallery')
+            if exclude_manga:
+                result = [r for r in result if not is_manga_gallery_item(r, hidden_ids)]
             if favorite:
                 result = [r for r in result if r.get('favorite')]
             if effective_project == UNASSIGNED_PROJECT:
@@ -805,26 +815,57 @@ class Gallery:
         return items
 
     def list_projects(self):
+        from .manga import collect_hidden_manga_page_ids, is_manga_gallery_item
+
+        hidden_ids = collect_hidden_manga_page_ids(self.db)
+        gal_stats = None
         if hasattr(self.db, 'gallery_project_stats'):
-            stats = self.db.gallery_project_stats()
+            try:
+                stats = self.db.gallery_project_stats(hidden_book_page_ids=hidden_ids)
+            except TypeError:
+                stats = self.db.gallery_project_stats()
             by_project = stats['by_project']
             total = stats['total']
             unassigned_count = stats['unassigned_count']
-        else:
+            gal_stats = stats.get('gallery_only')
+
+        if gal_stats is None:
             rows = self.db.list('gallery')
-            total = len(rows)
-            unassigned_count = 0
-            by_project = {}
-            for r in sorted(rows, key=lambda x: x.get('created_at', ''), reverse=True):
+            if not hasattr(self.db, 'gallery_project_stats'):
+                total = len(rows)
+                unassigned_count = 0
+                by_project = {}
+                for r in sorted(rows, key=lambda x: x.get('created_at', ''), reverse=True):
+                    proj = record_project(r)
+                    if not proj:
+                        unassigned_count += 1
+                        continue
+                    entry = by_project.setdefault(proj, {'name': proj, 'count': 0, 'latest_at': r.get('created_at') or '', 'cover_thumbnail_url': r.get('thumbnail_url')})
+                    entry['count'] += 1
+                    if (r.get('created_at') or '') > entry['latest_at']:
+                        entry['latest_at'] = r.get('created_at') or ''
+                        entry['cover_thumbnail_url'] = r.get('thumbnail_url')
+            gal_total = 0
+            gal_unassigned = 0
+            gal_by_proj = {}
+            for r in rows:
+                if is_manga_gallery_item(r, hidden_ids):
+                    continue
+                gal_total += 1
                 proj = record_project(r)
                 if not proj:
-                    unassigned_count += 1
+                    gal_unassigned += 1
                     continue
-                entry = by_project.setdefault(proj, {'name': proj, 'count': 0, 'latest_at': r.get('created_at') or '', 'cover_thumbnail_url': r.get('thumbnail_url')})
+                entry = gal_by_proj.setdefault(proj, {'count': 0, 'latest_at': '', 'cover_thumbnail_url': None})
                 entry['count'] += 1
-                if (r.get('created_at') or '') > entry['latest_at']:
-                    entry['latest_at'] = r.get('created_at') or ''
+                ts = str(r.get('created_at') or '')
+                if ts >= entry['latest_at']:
+                    entry['latest_at'] = ts
                     entry['cover_thumbnail_url'] = r.get('thumbnail_url')
+        else:
+            gal_total = gal_stats['total']
+            gal_unassigned = gal_stats['unassigned_count']
+            gal_by_proj = gal_stats['by_project']
 
         saved_projects = {p.get('name') or p.get('id'): p for p in self.db.list('projects') if (p.get('name') or p.get('id'))}
         projects = []
@@ -840,7 +881,30 @@ class Gallery:
                 'drive_folder_id': saved.get('drive_folder_id'),
             })
         projects.sort(key=lambda item: (item['latest_at'], item['name'].lower()), reverse=True)
-        return {'projects': projects, 'total': total, 'unassigned_count': unassigned_count}
+
+        gal_projects = []
+        for p in projects:
+            pname = p['name']
+            gstat = gal_by_proj.get(pname)
+            # Hide project chip in pure Artwork Gallery if all its items are separated manga pages
+            if not gstat and p['count'] > 0:
+                continue
+            gal_projects.append({
+                **p,
+                'count': int(gstat['count']) if gstat else 0,
+                'cover_thumbnail_url': gstat['cover_thumbnail_url'] if gstat else None,
+            })
+
+        return {
+            'projects': projects,
+            'total': total,
+            'unassigned_count': unassigned_count,
+            'gallery_only': {
+                'projects': gal_projects,
+                'total': gal_total,
+                'unassigned_count': gal_unassigned,
+            },
+        }
 
     async def create_project(self, name):
         name = normalize_project_name(name)
@@ -889,6 +953,9 @@ class Gallery:
             params['project'] = new_clean
             params.pop('album', None)
             self.db.save('gallery', {'id': row['id'], 'project': new_clean, 'album': new_clean, 'params': params})
+        for book in self.db.list('manga_books'):
+            if str(book.get('project') or '').strip() == old_clean:
+                self.db.save('manga_books', {'id': book['id'], 'project': new_clean})
         return next((p for p in self.list_projects()['projects'] if p['name'] == new_clean), {'name': new_clean, 'count': len(old_rows), 'drive_folder_id': folder_id})
 
     async def delete_project(self, name, *, unassign=False):
@@ -910,6 +977,9 @@ class Gallery:
                 if hasattr(self.drive, '_project_folders'):
                     self.drive._project_folders.pop(clean, None)
         self.db.delete('projects', clean)
+        for book in self.db.list('manga_books'):
+            if str(book.get('project') or '').strip() == clean:
+                self.db.save('manga_books', {'id': book['id'], 'project': ''})
         return {'ok': True, 'unassigned': len(items)}
 
     async def move_to_project(self, image_id, project):
@@ -1080,6 +1150,7 @@ class Gallery:
                     'parent_id': meta.get('parent_id'),
                     'favorite': bool(meta.get('favorite', False)),
                     'tags': list(meta.get('tags') or []),
+                    **({'manga_only': True} if meta.get('manga_only') is True else {}),
                     'project': proj_name,
                     'album': proj_name,
                     'drive_file_id': fid,

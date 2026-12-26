@@ -449,6 +449,34 @@ export default function useCreativeStudioState({
     } catch (e) { setError(e.message); } finally { setBusyMsg(''); }
   };
 
+  const handlePublishMangaBook = async (openReader = true) => {
+    setError('');
+    if (!bookletIds.length) return setError('请先从下方图库列表勾选要编入刊物的页面');
+    const title = (bookletTitle || project || (pipelineId === 'doujinshi' ? '同人志新刊' : '漫画新章节')).trim();
+    const kind = pipelineId === 'doujinshi' ? 'doujinshi' : 'comic';
+    setBusyMsg('正在发布至图库「漫画 · 同人志」书架…');
+    try {
+      const proj = await ensureProjectExists(project);
+      const created = await post('/api/manga', {
+        title,
+        author: bookletAuthor.trim(),
+        kind,
+        reading_mode: readingOrder,
+        project: proj,
+        page_ids: bookletIds,
+        cover_id: bookletIds[0],
+        hide_pages_in_gallery: true,
+      });
+      window.dispatchEvent(new Event('studio:gallery-dirty'));
+      setNotice?.(`《${created.title}》已上架至漫画书架（共 ${created.page_count} 页）`);
+      if (openReader && created?.id) {
+        onClose?.();
+        window.dispatchEvent(new CustomEvent('studio:open-manga', { detail: { bookId: created.id } }));
+      }
+      return created;
+    } catch (e) { setError(e.message); } finally { setBusyMsg(''); }
+  };
+
   const handleDriveShotVideo = async (shot, idx) => {
     setError('');
     const bind = shotBindings[idx] || {};
@@ -488,7 +516,7 @@ export default function useCreativeStudioState({
     templateId, setTemplateId, readingOrder, setReadingOrder, toneMode, setToneMode,
     gutter, setGutter, background, setBackground, pageFooter, setPageFooter, panelSlots, setPanelSlots,
     composedItem, bookletIds, setBookletIds, bookletTitle, setBookletTitle, bookletAuthor, setBookletAuthor,
-    autoFillComposerPanels, handleComposePage, handleExportBooklet,
+    autoFillComposerPanels, handleComposePage, handleExportBooklet, handlePublishMangaBook,
     h3Route, setH3Route, h3Precision, setH3Precision, h3Tier, setH3Tier, frameInterp, setFrameInterp,
     shotBindings, setShotBindings, concatVideoIds, setConcatVideoIds, trimOverlapFrames, setTrimOverlapFrames,
     handleDriveShotVideo, handleConcatDramaVideos,

@@ -60,7 +60,7 @@ def create_creative_studio_router(
                 if row.get('media_type') == 'video':
                     raise HTTPException(400, f'素材 {ref_str} 是视频，漫画拼版仅支持图片作品')
                 try:
-                    resolved.append(await gal.ensure_local_file(row))
+                    resolved.append(await gal.ensure_local_file(row, trim=False))
                 except FileNotFoundError as exc:
                     raise HTTPException(404, f'作品原图不可用：{ref_str}') from exc
                 continue
@@ -118,6 +118,9 @@ def create_creative_studio_router(
             raise HTTPException(400, str(exc)) from None
         except OSError as exc:
             raise HTTPException(400, f'图片素材无法解码或已损坏：{exc}') from None
+        finally:
+            if hasattr(gal, 'should_prune_local') and gal.should_prune_local():
+                gal._schedule_trim()
 
         meta_params = {
             'mode': 'studio_compose',
@@ -133,8 +136,8 @@ def create_creative_studio_router(
             'studio-compose', png_bytes, f'manga_page_{template["id"]}.png', meta_params,
             parent_id=next((str(r) for r in panel_refs if r and get_db().get('gallery', str(r))), None),
             project=project,
+            tags=['漫画拼版', tone_mode],
         )
-        saved = get_db().save('gallery', {'id': saved['id'], 'tags': ['漫画拼版', tone_mode]})
         return {'ok': True, 'item': gallery_summary(saved)}
 
     @router.post('/api/studio/export-booklet')
@@ -162,50 +165,54 @@ def create_creative_studio_router(
         if reading_direction not in {'rtl', 'ltr'}:
             reading_direction = 'rtl'
 
-        if fmt == 'webtoon_strip':
-            try:
-                project = normalize_project_name(body.get('project'))
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from None
-            tone_mode = str(body.get('tone_mode') or 'color').strip().lower()
-            if tone_mode not in {'color', 'manga_ink', 'screentone'}:
-                tone_mode = 'color'
-            try:
-                raw_tw, raw_gap = body.get('target_width'), body.get('gap')
-                strip_bytes = await asyncio.to_thread(
-                    render_webtoon_strip_bytes, paths,
-                    target_width=960 if raw_tw in (None, '') else int(raw_tw),
-                    gap=0 if raw_gap in (None, '') else int(raw_gap),
-                    background=str(body.get('background') or '#ffffff'),
-                    tone_mode=tone_mode,
+        try:
+            if fmt == 'webtoon_strip':
+                try:
+                    project = normalize_project_name(body.get('project'))
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
+                tone_mode = str(body.get('tone_mode') or 'color').strip().lower()
+                if tone_mode not in {'color', 'manga_ink', 'screentone'}:
+                    tone_mode = 'color'
+                try:
+                    raw_tw, raw_gap = body.get('target_width'), body.get('gap')
+                    strip_bytes = await asyncio.to_thread(
+                        render_webtoon_strip_bytes, paths,
+                        target_width=960 if raw_tw in (None, '') else int(raw_tw),
+                        gap=0 if raw_gap in (None, '') else int(raw_gap),
+                        background=str(body.get('background') or '#ffffff'),
+                        tone_mode=tone_mode,
+                    )
+                except (ValueError, TypeError) as exc:
+                    raise HTTPException(400, str(exc)) from None
+                except OSError as exc:
+                    raise HTTPException(400, f'图片素材无法解码或已损坏：{exc}') from None
+                saved = await gal.archive(
+                    'studio-webtoon-strip', strip_bytes, 'webtoon_long_strip.png',
+                    {
+                        'mode': 'webtoon_strip', 'workflow_id': 'studio-webtoon-strip',
+                        'prompt': f'{title} · 条漫长图拼接（共 {len(paths)} 页）',
+                        'source_page_ids': clean_ids,
+                        **({'project': project} if project else {}),
+                    },
+                    parent_id=clean_ids[0], project=project,
+                    tags=['条漫长图'],
                 )
-            except (ValueError, TypeError) as exc:
-                raise HTTPException(400, str(exc)) from None
-            except OSError as exc:
-                raise HTTPException(400, f'图片素材无法解码或已损坏：{exc}') from None
-            saved = await gal.archive(
-                'studio-webtoon-strip', strip_bytes, 'webtoon_long_strip.png',
-                {
-                    'mode': 'webtoon_strip', 'workflow_id': 'studio-webtoon-strip',
-                    'prompt': f'{title} · 条漫长图拼接（共 {len(paths)} 页）',
-                    'source_page_ids': clean_ids,
-                    **({'project': project} if project else {}),
-                },
-                parent_id=clean_ids[0], project=project,
+                return {'ok': True, 'format': 'webtoon_strip', 'item': gallery_summary(saved)}
+
+            if fmt != 'cbz':
+                raise HTTPException(400, 'format 仅支持 cbz 或 webtoon_strip')
+
+            cbz_bytes = await asyncio.to_thread(
+                build_cbz_archive_bytes, paths, title=title,
+                author=str(body.get('author') or '').strip()[:80],
+                series=str(body.get('series') or '').strip()[:80],
+                summary=str(body.get('summary') or '').strip()[:600],
+                reading_direction=reading_direction,
             )
-            saved = db.save('gallery', {'id': saved['id'], 'tags': ['条漫长图']})
-            return {'ok': True, 'format': 'webtoon_strip', 'item': gallery_summary(saved)}
-
-        if fmt != 'cbz':
-            raise HTTPException(400, 'format 仅支持 cbz 或 webtoon_strip')
-
-        cbz_bytes = await asyncio.to_thread(
-            build_cbz_archive_bytes, paths, title=title,
-            author=str(body.get('author') or '').strip()[:80],
-            series=str(body.get('series') or '').strip()[:80],
-            summary=str(body.get('summary') or '').strip()[:600],
-            reading_direction=reading_direction,
-        )
+        finally:
+            if hasattr(gal, 'should_prune_local') and gal.should_prune_local():
+                gal._schedule_trim()
         safe_ascii = re.sub(r'[^A-Za-z0-9._-]+', '_', title).strip('_') or 'doujinshi_booklet'
         utf8_name = quote(f'{title}.cbz')
         return Response(

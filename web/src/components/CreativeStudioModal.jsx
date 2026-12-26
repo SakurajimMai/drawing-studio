@@ -206,9 +206,10 @@ export default function CreativeStudioModal({
             onAutoFillPanels={studio.autoFillComposerPanels}
             onComposePage={studio.handleComposePage}
             onExportBooklet={studio.handleExportBooklet}
+            onPublishMangaBook={studio.handlePublishMangaBook}
             onViewGallery={() => {
               onClose?.();
-              navigate?.('gallery');
+              window.dispatchEvent(new CustomEvent('studio:open-manga', { detail: {} }));
             }}
           />
         )}

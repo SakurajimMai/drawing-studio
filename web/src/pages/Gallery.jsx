@@ -2,12 +2,13 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Search, Heart, Upload, Download, Trash2, Check, Maximize2, Copy, Play,
   RefreshCw, ArrowUpRight, SlidersHorizontal, Film, Folder, FolderPlus, Pencil,
-  ChevronDown, ChevronUp, CloudDownload,
+  ChevronDown, ChevronUp, CloudDownload, BookOpen, BookPlus, Images,
 } from 'lucide-react';
 import { api, post, patch, remove, enc, download, saveBlobDownload } from '../api';
-import { Button, IconButton, Field, Empty, ErrorBox, Modal, words, Fold, PaginationBar } from '../ui';
+import { Button, IconButton, Field, Empty, ErrorBox, Modal, words, Fold, PaginationBar, loadStoredJson } from '../ui';
 import { UpscaleModal, VideoSeedVR2Modal, baseUpscale } from '../components/Pickers';
 import MediaPreview, { isVideo } from '../components/MediaPreview';
+import MangaBookshelf from '../components/MangaBookshelf';
 import {
   UNASSIGNED_PROJECT,
   normalizeGalleryResponse,
@@ -31,11 +32,21 @@ export default function Gallery({
   continueVideo,
   keyframeFromVideo,
   submit,
+  navigate,
   setNotice,
   active = true,
   galleryProjects = { projects: [], total: 0, unassigned_count: 0 },
   refreshProjects,
 }) {
+  const [libraryMode, setLibraryMode] = useState(() => {
+    const saved = loadStoredJson('studio-library-mode', 'gallery');
+    return saved === 'manga' ? 'manga' : 'gallery';
+  });
+  const [excludeManga, setExcludeManga] = useState(true);
+  const [mangaCounts, setMangaCounts] = useState({ booksCount: 0, uncollectedCount: 0, suggestedCount: 0 });
+  const [pendingMangaDraft, setPendingMangaDraft] = useState(null);
+  const [pendingOpenBookId, setPendingOpenBookId] = useState('');
+
   const [items, setItems] = useState([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -78,9 +89,18 @@ export default function Gallery({
   const dirtyRef = useRef(true);
   const prevTextKeyRef = useRef(`${q}|${tag}|${date}`);
 
-  const projectList = galleryProjects?.projects || [];
+  const fullProjectList = galleryProjects?.projects || [];
+  const effectiveProjectStats =
+    excludeManga && galleryProjects?.gallery_only ? galleryProjects.gallery_only : galleryProjects;
+  const rawProjectList = effectiveProjectStats?.projects || fullProjectList;
+  const projectList =
+    project &&
+    project !== UNASSIGNED_PROJECT &&
+    !rawProjectList.some(p => p.name === project)
+      ? [{ name: project, count: 0 }, ...rawProjectList]
+      : rawProjectList;
   const activeProjectMeta = project && project !== UNASSIGNED_PROJECT
-    ? projectList.find(p => p.name === project)
+    ? (projectList.find(p => p.name === project) || fullProjectList.find(p => p.name === project))
     : null;
 
   const load = useCallback(async () => {
@@ -100,6 +120,7 @@ export default function Gallery({
         page: String(page),
         limit: String(limit),
         paginated: 'true',
+        exclude_manga: String(excludeManga),
       });
       const res = normalizeGalleryResponse(await api('/api/gallery?' + query), page, limit);
       if (seq.current === id) {
@@ -115,7 +136,26 @@ export default function Gallery({
     } finally {
       if (seq.current === id) setLoading(false);
     }
-  }, [q, favorite, project, mediaFilter, model, lora, date, tag, order, page, limit]);
+  }, [q, favorite, project, mediaFilter, model, lora, date, tag, order, page, limit, excludeManga]);
+
+  const refreshMangaCounts = useCallback(async () => {
+    try {
+      const res = await api('/api/manga');
+      if (res && Array.isArray(res.items)) {
+        setMangaCounts({
+          booksCount: res.items.length,
+          uncollectedCount: Array.isArray(res.uncollected_pages) ? res.uncollected_pages.length : 0,
+          suggestedCount: Array.isArray(res.suggested_projects) ? res.suggested_projects.length : 0,
+        });
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('studio-library-mode', JSON.stringify(libraryMode));
+    } catch {}
+  }, [libraryMode]);
 
   useEffect(() => {
     try {
@@ -141,14 +181,16 @@ export default function Gallery({
   useEffect(() => {
     if (active) {
       refreshProjects?.();
+      refreshMangaCounts();
     }
-  }, [active, refreshProjects]);
+  }, [active, refreshProjects, refreshMangaCounts]);
 
   useEffect(() => {
     const onDirty = () => {
       if (activeRef.current) {
         load();
         refreshProjects?.();
+        refreshMangaCounts();
       } else {
         dirtyRef.current = true;
       }
@@ -159,7 +201,7 @@ export default function Gallery({
       window.removeEventListener('studio:refresh', onDirty);
       window.removeEventListener('studio:gallery-dirty', onDirty);
     };
-  }, [load, refreshProjects]);
+  }, [load, refreshProjects, refreshMangaCounts]);
 
   const open = useCallback(async (id, seed = null) => {
     const reqId = ++detailSeq.current;
@@ -187,10 +229,22 @@ export default function Gallery({
 
   useEffect(() => {
     const listener = e => {
-      if (e.detail) open(e.detail);
+      if (e.detail) {
+        setLibraryMode('gallery');
+        open(e.detail);
+      }
+    };
+    const mangaListener = e => {
+      setLibraryMode('manga');
+      if (e?.detail?.bookId) setPendingOpenBookId(String(e.detail.bookId));
+      if (e?.detail?.draft) setPendingMangaDraft(e.detail.draft);
     };
     window.addEventListener('studio:image', listener);
-    return () => window.removeEventListener('studio:image', listener);
+    window.addEventListener('studio:open-manga', mangaListener);
+    return () => {
+      window.removeEventListener('studio:image', listener);
+      window.removeEventListener('studio:open-manga', mangaListener);
+    };
   }, [open]);
 
   const selectProject = next => {
@@ -274,6 +328,7 @@ export default function Gallery({
   };
 
   const selectedItems = selected.map(id => items.find(i => i.id === id)).filter(Boolean);
+  const selectedImageItems = selectedItems.filter(i => !isVideo(i));
   const canConcat = selectedItems.length >= 2 && selectedItems.every(i => isVideo(i));
 
   const concatSelected = async () => {
@@ -298,8 +353,54 @@ export default function Gallery({
     }
   };
 
+  const hasActiveFilters = Boolean(project || model || lora || date || tag || favorite || mediaFilter || !excludeManga);
+
   return (
     <div className="stack">
+      {/* Top Segmented Separation: Artwork Gallery vs Manga / Doujinshi Bookshelf */}
+      <div className="library-mode-switch" role="tablist" aria-label="画廊与漫画视图切换">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={libraryMode === 'gallery'}
+          className={libraryMode === 'gallery' ? 'active' : ''}
+          onClick={() => setLibraryMode('gallery')}
+        >
+          <Images size={16} aria-hidden="true" />
+          <span>画廊<span className="library-sub-label"> · 插画与视频</span></span>
+          <em className="library-count-pill">{effectiveProjectStats?.total ?? total}</em>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={libraryMode === 'manga'}
+          className={libraryMode === 'manga' ? 'active' : ''}
+          onClick={() => setLibraryMode('manga')}
+        >
+          <BookOpen size={16} aria-hidden="true" />
+          <span>漫画<span className="library-sub-label"> · 章节与同人志</span></span>
+          <em className="library-count-pill">
+            {mangaCounts.booksCount}
+            {!mangaCounts.booksCount && mangaCounts.uncollectedCount > 0 ? '+' : ''}
+          </em>
+        </button>
+      </div>
+
+      {libraryMode === 'manga' ? (
+        <MangaBookshelf
+          active={active && libraryMode === 'manga'}
+          galleryProjects={galleryProjects}
+          refreshProjects={refreshProjects}
+          setNotice={setNotice}
+          onCountsChange={setMangaCounts}
+          pendingDraft={pendingMangaDraft}
+          onConsumeDraft={() => setPendingMangaDraft(null)}
+          pendingOpenBookId={pendingOpenBookId}
+          onConsumeOpenBookId={() => setPendingOpenBookId('')}
+          onOpenCreativeStudio={navigate ? () => navigate('draw') : null}
+        />
+      ) : (
+        <>
       {/* Project Folder Bar */}
       <div className="project-bar">
         <div className="project-bar-head row between" style={{ gap: '8px' }}>
@@ -345,7 +446,7 @@ export default function Gallery({
             onClick={() => selectProject('')}
           >
             <span>全部</span>
-            <span className="project-count">{galleryProjects?.total ?? total}</span>
+            <span className="project-count">{effectiveProjectStats?.total ?? total}</span>
           </button>
           <button
             type="button"
@@ -355,7 +456,7 @@ export default function Gallery({
             onClick={() => selectProject(UNASSIGNED_PROJECT)}
           >
             <span>未分类</span>
-            <span className="project-count">{galleryProjects?.unassigned_count ?? 0}</span>
+            <span className="project-count">{effectiveProjectStats?.unassigned_count ?? 0}</span>
           </button>
           {projectList.map(proj => (
             <button
@@ -401,12 +502,23 @@ export default function Gallery({
           <Search size={17} />
           <input value={q} onChange={e => { setQ(e.target.value); setPage(1); }} placeholder="搜索提示词、模型或标签" />
         </div>
-        <IconButton icon={SlidersHorizontal} label="筛选图库" onClick={() => setFilters(!filters)} />
-        <IconButton icon={RefreshCw} label="刷新图库" onClick={() => { refreshProjects?.(); load(); }} />
+        <IconButton
+          icon={SlidersHorizontal}
+          label="筛选画廊"
+          aria-pressed={filters || hasActiveFilters}
+          className={`icon-button toolbar-icon-btn ${filters || hasActiveFilters ? 'is-active' : ''}`}
+          onClick={() => setFilters(!filters)}
+        />
+        <IconButton
+          icon={RefreshCw}
+          label="刷新画廊"
+          className="icon-button toolbar-icon-btn"
+          onClick={() => { refreshProjects?.(); refreshMangaCounts(); load(); }}
+        />
       </div>
 
-      <div className="row between wrap" style={{ gap: '8px' }}>
-        <div className="chips">
+      <div className="gallery-filter-row">
+        <div className="chips scroll">
           <button type="button" className={!favorite && !mediaFilter ? 'selected' : ''} onClick={() => { setFavorite(false); setMediaFilter(''); setPage(1); }}>
             全部
           </button>
@@ -422,7 +534,16 @@ export default function Gallery({
             收藏
           </button>
           <button type="button" className={order === 'desc' ? 'selected' : ''} onClick={() => { setOrder(order === 'desc' ? 'asc' : 'desc'); setPage(1); }}>
-            {order === 'desc' ? '时间: 最新 ↓' : '时间: 最早 ↑'}
+            {order === 'desc' ? '最新 ↓' : '最早 ↑'}
+          </button>
+          <button
+            type="button"
+            className={!excludeManga ? 'selected' : ''}
+            onClick={() => { setExcludeManga(v => !v); setPage(1); }}
+            title="默认隐藏已归入漫画书架的页面与拼版成品，保持画廊整洁"
+          >
+            <BookOpen size={13} />
+            含漫画原稿
           </button>
           {model && (
             <button type="button" className="selected" onClick={() => { setModel(''); setPage(1); }}>
@@ -430,9 +551,9 @@ export default function Gallery({
             </button>
           )}
         </div>
-        <div className="row">
+        <div className="gallery-quick-actions">
           <Button onClick={() => setImporting(true)}><Upload size={15} />导入</Button>
-          <Button onClick={() => { setSelecting(!selecting); setSelected([]); }}>{selecting ? '完成' : '多选'}</Button>
+          <Button className={selecting ? 'active-chip' : ''} onClick={() => { setSelecting(!selecting); setSelected([]); }}>{selecting ? '完成' : '多选'}</Button>
         </div>
       </div>
 
@@ -465,7 +586,7 @@ export default function Gallery({
             </select>
           </Field>
           <Field label="生成日期"><input type="date" value={date} onChange={e => { setDate(e.target.value); setPage(1); }} /></Field>
-          <Button onClick={() => { setProject(''); setModel(''); setDate(''); setTag(''); setQ(''); setLora(''); setMediaFilter(''); setFavorite(false); setOrder('desc'); setPage(1); }}>
+          <Button onClick={() => { setProject(''); setModel(''); setDate(''); setTag(''); setQ(''); setLora(''); setMediaFilter(''); setFavorite(false); setExcludeManga(true); setOrder('desc'); setPage(1); }}>
             清除筛选
           </Button>
         </div>
@@ -473,11 +594,33 @@ export default function Gallery({
 
       {selecting && (
         <div className="batch-panel stack">
-          <div className="row between">
-            <strong>已选择 {selected.length} 项（视频按勾选顺序拼接）</strong>
+          <div className="row between wrap" style={{ gap: '8px' }}>
+            <strong>已选择 {selected.length} 项（按勾选顺序编入漫画页码 / 拼接视频）</strong>
             <Button onClick={() => setSelected(selected.length === items.length ? [] : items.map(i => i.id))}>本页全选 / 取消</Button>
           </div>
-          <div className="row wrap">
+          <div className="row wrap" style={{ gap: '8px' }}>
+            {selectedImageItems.length > 0 && (
+              <Button
+                primary
+                disabled={busy}
+                onClick={() => {
+                  const targetProj = project && project !== UNASSIGNED_PROJECT ? project : (selectedImageItems[0]?.project || '');
+                  setPendingMangaDraft({
+                    title: targetProj || '新建漫画章节',
+                    project: targetProj,
+                    kind: targetProj.includes('同人') ? 'doujinshi' : 'comic',
+                    page_ids: selectedImageItems.map(i => i.id),
+                    seedItems: selectedImageItems,
+                  });
+                  setSelected([]);
+                  setSelecting(false);
+                  setLibraryMode('manga');
+                }}
+              >
+                <BookPlus size={15} />
+                编入漫画 / 同人志 ({selectedImageItems.length} 页)
+              </Button>
+            )}
             <Button
               disabled={!selected.length || busy}
               onClick={async () => {
@@ -535,7 +678,7 @@ export default function Gallery({
           <div className="input-action">
             <select aria-label="批量目标项目" value={batchProject} onChange={e => setBatchProject(e.target.value)}>
               <option value="">移入未分类</option>
-              {projectList.map(proj => <option key={proj.name} value={proj.name}>{proj.name}</option>)}
+              {fullProjectList.map(proj => <option key={proj.name} value={proj.name}>{proj.name}</option>)}
             </select>
             <Button disabled={!selected.length || busy} onClick={() => batch('project', batchProject)}>移动到项目</Button>
           </div>
@@ -550,7 +693,20 @@ export default function Gallery({
       {loading && <p className="muted small">正在读取图库…</p>}
 
       {!items.length && !loading && !error ? (
-        <Empty>还没有作品。生成、导入或点击「同步 Drive」的作品会显示在这里。</Empty>
+        <Empty>
+          <span>画廊中还没有单图或视频作品。生成、导入或点击「同步 Drive」的作品会显示在这里。</span>
+          {excludeManga && (mangaCounts.booksCount > 0 || mangaCounts.uncollectedCount > 0) && (
+            <div className="row wrap" style={{ gap: '8px', justifyContent: 'center', marginTop: '6px' }}>
+              <Button primary onClick={() => setLibraryMode('manga')}>
+                <BookOpen size={15} />
+                前往「漫画 · 同人志」书架阅读 ({mangaCounts.booksCount || mangaCounts.uncollectedCount})
+              </Button>
+              <Button onClick={() => setExcludeManga(false)}>
+                显示漫画原稿文件
+              </Button>
+            </div>
+          )}
+        </Empty>
       ) : (
         <div className="gallery-grid">
           {items.map(i => (
@@ -623,7 +779,7 @@ export default function Gallery({
         <ImageDetail
           image={detail}
           items={items}
-          projects={projectList}
+          projects={fullProjectList}
           onClose={closeDetail}
           update={update}
           reuse={reuse}
@@ -647,7 +803,7 @@ export default function Gallery({
       {videoUpscale && <VideoSeedVR2Modal video={videoUpscale} runtime={runtime} models={models} onClose={() => setVideoUpscale(null)} submit={submit} />}
       {importing && (
         <ImportModal
-          projects={projectList}
+          projects={fullProjectList}
           defaultProject={project && project !== UNASSIGNED_PROJECT ? project : ''}
           onClose={() => setImporting(false)}
           onDone={() => {
@@ -668,6 +824,8 @@ export default function Gallery({
             setNotice(projectModal.mode === 'rename' ? `已重命名为「${nextName}」` : `已创建项目「${nextName}」`);
           }}
         />
+      )}
+        </>
       )}
     </div>
   );

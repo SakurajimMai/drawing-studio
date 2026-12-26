@@ -29,7 +29,7 @@ _CARD_KEYS = (
     'width', 'height', 'media_type', 'mime_type', 'duration',
     'parent_id', 'favorite', 'tags', 'project', 'album',
     'drive_file_id', 'metadata_file_id', 'drive_parent_id',
-    'archive_status', 'archive_error', 'url', 'thumbnail_url', 'preview_url',
+    'archive_status', 'archive_error', 'manga_only', 'url', 'thumbnail_url', 'preview_url',
     'created_at', 'updated_at',
 )
 
@@ -523,6 +523,8 @@ class Database:
         page=None,
         limit=None,
         include_workflow=False,
+        exclude_manga=False,
+        hidden_book_page_ids=None,
     ):
         where = ['1=1']
         params = []
@@ -549,7 +551,7 @@ class Database:
         order_sql = 'created_at ASC, id ASC' if order == 'asc' else 'created_at DESC, id DESC'
 
         with self.lock, self.connect() as c:
-            if not tag and not model_ids and not lora:
+            if not tag and not model_ids and not lora and not exclude_manga:
                 total = c.execute(f'SELECT COUNT(*) FROM gallery_index WHERE {where_sql}', params).fetchone()[0]
                 sql = f'SELECT id, summary_json FROM gallery_index WHERE {where_sql} ORDER BY {order_sql}'
                 sql_params = list(params)
@@ -562,19 +564,29 @@ class Database:
                 matched_ids = [r['id'] for r in rows]
                 summaries = [_with_preview_url(json.loads(r['summary_json'])) for r in rows]
             else:
+                from .manga import is_manga_gallery_item
                 candidates = c.execute(
-                    f'SELECT id, tags_json, model_refs_json, lora_refs_json FROM gallery_index WHERE {where_sql} ORDER BY {order_sql}',
+                    f'SELECT id, tags_json, model_refs_json, lora_refs_json, summary_json FROM gallery_index WHERE {where_sql} ORDER BY {order_sql}',
                     params,
                 ).fetchall()
                 filtered_ids = []
+                parsed_summaries = {}
                 target_models = set(model_ids or ())
+                hidden_ids = set(hidden_book_page_ids or ())
                 for row in candidates:
+                    if exclude_manga and row['id'] in hidden_ids:
+                        continue
                     if tag and tag not in json.loads(row['tags_json']):
                         continue
                     if target_models and not (target_models & set(json.loads(row['model_refs_json']))):
                         continue
                     if lora and lora not in json.loads(row['lora_refs_json']):
                         continue
+                    if exclude_manga:
+                        summary_obj = _with_preview_url(json.loads(row['summary_json']))
+                        if is_manga_gallery_item(summary_obj, hidden_ids):
+                            continue
+                        parsed_summaries[row['id']] = summary_obj
                     filtered_ids.append(row['id'])
                 total = len(filtered_ids)
                 if limit is not None:
@@ -585,12 +597,15 @@ class Database:
                 else:
                     matched_ids = filtered_ids
                 if matched_ids:
-                    placeholders = ','.join('?' for _ in matched_ids)
-                    by_id = {
-                        r['id']: _with_preview_url(json.loads(r['summary_json']))
-                        for r in c.execute(f'SELECT id, summary_json FROM gallery_index WHERE id IN ({placeholders})', matched_ids)
-                    }
-                    summaries = [by_id[mid] for mid in matched_ids if mid in by_id]
+                    if exclude_manga and len(parsed_summaries) >= len(matched_ids):
+                        summaries = [parsed_summaries[mid] for mid in matched_ids if mid in parsed_summaries]
+                    else:
+                        placeholders = ','.join('?' for _ in matched_ids)
+                        by_id = {
+                            r['id']: _with_preview_url(json.loads(r['summary_json']))
+                            for r in c.execute(f'SELECT id, summary_json FROM gallery_index WHERE id IN ({placeholders})', matched_ids)
+                        }
+                        summaries = [by_id[mid] for mid in matched_ids if mid in by_id]
                 else:
                     summaries = []
 
@@ -615,31 +630,71 @@ class Database:
 
             return {'items': summaries, 'total': total}
 
-    def gallery_project_stats(self):
+    def gallery_project_stats(self, *, hidden_book_page_ids=None):
+        from .manga import is_manga_gallery_item
+
+        hidden_ids = set(hidden_book_page_ids or ())
         with self.lock, self.connect() as c:
-            rows = c.execute(
-                'SELECT project, COUNT(*) AS cnt, MAX(created_at) AS latest_at FROM gallery_index GROUP BY project'
+            idx_rows = c.execute(
+                'SELECT id, project, created_at, summary_json FROM gallery_index ORDER BY created_at DESC, id DESC'
             ).fetchall()
             total = 0
             unassigned_count = 0
             by_project = {}
-            for r in rows:
-                cnt = int(r['cnt'] or 0)
-                total += cnt
+            gal_total = 0
+            gal_unassigned = 0
+            gal_by_project = {}
+            for r in idx_rows:
+                rid = r['id']
                 proj = r['project'] or ''
+                ts = r['created_at'] or ''
+                thumb_url = '/api/gallery/' + rid + '/thumbnail'
+
+                total += 1
                 if not proj:
-                    unassigned_count += cnt
+                    unassigned_count += 1
                 else:
-                    by_project[proj] = {'name': proj, 'count': cnt, 'latest_at': r['latest_at'] or '', 'cover_thumbnail_url': None}
-            if by_project:
-                cover_rows = c.execute(
-                    "SELECT project, id FROM gallery_index WHERE project != '' ORDER BY created_at DESC, id DESC"
-                ).fetchall()
-                for r in cover_rows:
-                    entry = by_project.get(r['project'])
-                    if entry and entry['cover_thumbnail_url'] is None:
-                        entry['cover_thumbnail_url'] = '/api/gallery/' + r['id'] + '/thumbnail'
-            return {'total': total, 'unassigned_count': unassigned_count, 'by_project': by_project}
+                    entry = by_project.get(proj)
+                    if entry is None:
+                        by_project[proj] = {
+                            'name': proj,
+                            'count': 1,
+                            'latest_at': ts,
+                            'cover_thumbnail_url': thumb_url,
+                        }
+                    else:
+                        entry['count'] += 1
+
+                if rid in hidden_ids:
+                    continue
+                summary_obj = json.loads(r['summary_json']) if r['summary_json'] else {}
+                if is_manga_gallery_item(summary_obj, hidden_ids):
+                    continue
+                gal_total += 1
+                if not proj:
+                    gal_unassigned += 1
+                else:
+                    gentry = gal_by_project.get(proj)
+                    if gentry is None:
+                        gal_by_project[proj] = {
+                            'name': proj,
+                            'count': 1,
+                            'latest_at': ts,
+                            'cover_thumbnail_url': thumb_url,
+                        }
+                    else:
+                        gentry['count'] += 1
+
+            return {
+                'total': total,
+                'unassigned_count': unassigned_count,
+                'by_project': by_project,
+                'gallery_only': {
+                    'total': gal_total,
+                    'unassigned_count': gal_unassigned,
+                    'by_project': gal_by_project,
+                },
+            }
 
     def gallery_related(self, image_id, parent_id=None):
         with self.lock, self.connect() as c:

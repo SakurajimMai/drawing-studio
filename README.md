@@ -4,7 +4,7 @@
 
 # Drawing Studio
 
-**ComfyUI AI 绘图/视频 · 漫画/同人志/AI 短剧四阶段创作工坊 · Civitai LoRA 在线搜索直拉 Drive · 私有大模型 LLM 托管（Qwen4 NInfer / Essay Humanizer v2.0）· 极简一键 OAuth 登录 · 零侵入插件热扩展**
+**ComfyUI AI 绘图/视频 · 漫画/同人志/AI 短剧四阶段创作工坊 · 独立漫画书架与沉浸式阅读器 · Civitai LoRA 在线搜索直拉 Drive · 私有大模型 LLM 托管（Qwen4 NInfer / Essay Humanizer v2.0）· 极简一键 OAuth 登录 · 零侵入插件热扩展**
 
 **简体中文** · [English](./README_EN.md)
 
@@ -22,7 +22,7 @@
   <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio 绘图工作台（深色桌面版）" width="100%" />
 </a>
 
-> **[体验在线交互前端 Demo（GitHub Pages）](https://sakurajimmai.github.io/drawing-studio/)**（或本地 `npm run build:demo`）— 纯浏览器本地模拟，**零算力消耗**，开箱体验 **6 大工作台**、**45 个内置工作流**、**四阶段创作工坊**、**Civitai 在线拉取**、**一键 OAuth 向导**与 **LLM Studio**。
+> **[体验在线交互前端 Demo（GitHub Pages）](https://sakurajimmai.github.io/drawing-studio/)**（或本地 `npm run build:demo`）— 纯浏览器本地模拟，**零算力消耗**，开箱体验 **6 大工作台**、**45 个内置工作流**、**四阶段创作工坊**、**画廊与漫画/同人志分离书架及沉浸式阅读器**、**Civitai 在线拉取**、**一键 OAuth 向导**与 **LLM Studio**。
 
 </div>
 
@@ -36,7 +36,7 @@
 | :--- | :--- |
 | **算力、存储、控制面解耦** | 控制面仅需 FastAPI + SQLite WAL + React/Vite；Colab 关机状态下依然随时管图库、搜 Civitai 下模、0 CU 拆镜拼版；Colab 与 Drive 支持**独立账号极简一键链接登录**。 |
 | **100% 保留原生 ComfyUI + 双推理引擎** | 常驻表单与 `ui_schema` 动态参数面板映射高频控制（支持 API Format & LiteGraph JSON 导入），魔改连线一键直达 `/comfy/`；内建 **LLM Studio** 托管 `NInfer` 与 `llama.cpp`，双实例隔离。 |
-| **漫剧与短剧全链路闭环** | 角色设定表锁定 → 0 CU 本地 / LLM 剧本拆镜 → 分区注意力防串色 / MOSS 坐标多格生图 → 半色调网点 + 对白气泡拼版导出 `.cbz` / MiniMax H3 竖屏短剧拼接成片 → 归档 Google Drive。 |
+| **漫剧与短剧全链路闭环** | 角色设定表锁定 → 0 CU 本地 / LLM 剧本拆镜 → 分区注意力防串色 / MOSS 坐标多格生图 → 半色调网点 + 对白气泡拼版上架独立「漫画 · 同人志」书架沉浸阅读或导出 `.cbz` / MiniMax H3 竖屏短剧拼接成片 → 归档 Google Drive。 |
 | **高内聚模块化、零侵入热扩展** | 单库 `studio.sqlite3` 持久化，网页 UI 与 OpenAI 兼容 `/v1/*` 共享队列与模型库；前后端分层解耦，支持 `data/extensions/*.json` 声明式热重载扩展与 `data/plugins/*.py` 插件沙箱。 |
 
 ---
@@ -48,7 +48,7 @@
 | **🎨 绘图 (`Draw`) & 创作工坊** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious、MiniMax H3 双路线视频、SeedVR2 精修；内置**四阶段「创作工坊」**、MOSS 坐标排版、混排分镜批量解析、涂鸦蒙版、多 LoRA 触发词胶囊一键插入及 `ui_schema` 动态扩展参数面板。 |
 | **⏳ 任务 (`Tasks`)** | 提交即冻结计算图快照，支持服务端分页历史、失败/取消保留 `.part` 续传进度条、多维度耗时长统计、全局可收起悬浮任务卡与 SSE 实时推送。 |
 | **📦 模型 (`Models`) & Civitai 中心** | 自动扫描 Google Drive 14 类目录；内置 **Civitai LoRA 在线搜索、任意链接 / Version ID / AIR (`urn:air:...`) 解析与一键拉取至 Drive**（`0600` Token 持久化），以及 HuggingFace / `hf-mirror` / URL `8 MiB` 零盘流式直传。 |
-| **🖼️ 图库 (`Gallery`)** | 三层分级加载（`512×768` 列表缩略图 → `1600px` 预览 512 MB LRU → 无损原片 256 MB LRU & HTTP 206 视频流）、项目文件夹归档、一键复用参数/续写/抽首尾帧/多段视频裁剪拼接/打包 ZIP。 |
+| **🖼️ 图库 & 漫画书架 (`Gallery & Manga`)** | **画廊与漫画独立分视图**：「画廊 · 插画与视频」默认自动隔离漫画页与拼版原稿，提供三层分级加载（`512×768` 缩略图 → `1600px` 预览 512 MB LRU → 无损原片 256 MB LRU & HTTP 206 视频流）、项目归档、参数复用、抽帧/视频裁剪拼接与一键编入漫画册；「漫画 · 章节与同人志」书架内置全屏沉浸式阅读器（支持日漫右翻 `RTL` / 国漫左翻 `LTR` / 宽屏双页跨页与封面独立偏移 / 条漫竖屏无缝卷轴、真实布局框无裁剪缩放、阅读进度记忆、同系列上下话直跳、未成册项目智能发现及标准 `.cbz` 导入/导出）。 |
 | **🖥️ 机器与额度 (`Machine`)** | 多 Colab 账号槽位热切换、原生排队抢卡防降级、`High-RAM` 切换、ComfyUI 双端口 `8188/8189` 并发与生图/LLM 分账 CU 消耗账本。 |
 | **🧠 大模型 (`LLM Studio`)** | NInfer（Qwen4 35B-A3B L4 256K / G4 512K 满血）+ llama.cpp（Essay Humanizer v2.0 论文去 AI 味 / Qwen3.8 GGUF），OpenAI Chat / Completions / Embeddings / Responses API，Keep-Alive WS 代理池、长 Prefill SSE 心跳与可选 FRP 直连。 |
 
@@ -65,7 +65,7 @@
 | **① 角色设定 (`Character Bible`)** | 锁定多角色外观锚点 Tag、服装特征与专属人物 LoRA 权重（自动去重合并触发词）；支持一键调用 `doujin-char-turnaround` 生成正/侧/背标准三视图设定表。 |
 | **② 剧本拆镜 (`Storyboard Director`)** | 支持 **0 CU 本地结构化规则拆镜**（自动识别角色对白、景别特写与结局高潮节拍）或调用 **LLM Studio** 智能拆解漫画分格、同人志页码与 `9:16` 竖屏短剧镜头表。 |
 | **③ 分镜出图 (`Shot Production`)** | 自动隔离各工作流烘焙参数并批量排入队列：双人同框走 `comic-illustrious-regional` 分区注意力防串色、黑白日漫走 `comic-manga-screentone`、单张多格走 `comic-moss-multipanel-hd`、封面走 `doujin-cover-cg`、竖屏短剧走 `drama-vertical-keyframe`。 |
-| **④ 拼版成册 & 短剧成片 (`Finalizer`)** | 内置中文字体（`fonts-wqy-microhei`）对白气泡自动排版、半色调网点滤镜（Screentone）、阅读顺序切换（日漫右起 `RTL` / 条漫左起 `LTR`），一键导出含 `ComicInfo.xml` 元数据的标准 **`.cbz` 漫画书**、**高清条漫长图**，或串联 MiniMax H3 关键帧续写与 `ffmpeg` 拼接导出完整竖屏短剧。 |
+| **④ 拼版成册 & 短剧成片 (`Finalizer`)** | 内置中文字体（`fonts-wqy-microhei`）对白气泡自动排版、半色调网点滤镜（Screentone）、阅读顺序切换（日漫右起 `RTL` / 条漫左起 `LTR`），支持**一键上架至独立「漫画 · 同人志」书架立即开启沉浸阅读**、导出含 `ComicInfo.xml` 元数据的标准 **`.cbz` 漫画书**、**高清条漫长图**，或串联 MiniMax H3 关键帧续写与 `ffmpeg` 拼接导出完整竖屏短剧。 |
 
 ---
 
@@ -322,8 +322,8 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 
 前后端采用高内聚领域模块化拆分，并提供**双轨零侵入扩展机制**（升级主仓库不冲突、在线热重载即时生效）：
 
-- **后端领域包**：`backend/routers/`（9 大领域路由模块）、`backend/workflow_engine/`（`ui_schema` 推导与校验、动态加载器注册表、`WorkflowMutator`、分区注意力与 H3/SeedVR2 编译）、`backend/studio_engine/`（蓝图与拼版版式注册表、拆镜引擎、网点气泡嵌字、`.cbz` 导出）、`backend/extensions.py`（扩展与插件沙箱中心）。
-- **前端领域包**：`web/src/domain/`（数据驱动工作流分类注册表与模型同步状态）、`web/src/components/{draw,pickers,studio}/`（绘图台动态扩展表单、选择器套件、四车间创作工坊）、`web/src/demo/`（可插拔权重路由表离线 Demo）。
+- **后端领域包**：`backend/routers/`（10 大领域路由模块，含 `/api/manga*` 漫画与同人志书架路由）、`backend/manga.py`（画廊/漫画分离索引、未成册漫画智能发现与安全 `.cbz` 导入导出）、`backend/workflow_engine/`（`ui_schema` 推导与校验、动态加载器注册表、`WorkflowMutator`、分区注意力与 H3/SeedVR2 编译）、`backend/studio_engine/`（蓝图与拼版版式注册表、拆镜引擎、网点气泡嵌字、`.cbz` 导出）、`backend/extensions.py`（扩展与插件沙箱中心）。
+- **前端领域包**：`web/src/domain/`（数据驱动工作流分类注册表与模型同步状态）、`web/src/components/{MangaBookshelf,MangaReader}.jsx` + `web/src/mangaUtils.js`（独立漫画/同人志书架与沉浸式阅读器）、`web/src/components/{draw,pickers,studio}/`（绘图台动态扩展表单、选择器套件、四车间创作工坊）、`web/src/demo/`（可插拔权重路由表离线 Demo）。
 - **零代码 JSON 扩展 (`data/extensions/*.json`)**：免改代码注册公开模型目录、一键资源包、第三方 ComfyUI 加载器节点映射、创作工坊蓝图与漫画分格模板，调用 `POST /api/extensions/reload` 即刻热重载。
 - **Python 插件沙箱 (`data/plugins/*.py`)**：通过 `register(ctx)` 挂载自定义鉴权 API（`/api/ext/<plugin_id>/*`）、节点图改写器（`WorkflowMutator`）与生命周期钩子，单插件异常自动隔离回滚。
 - 完整开发手册与可直接运行的示例见 👉 **[docs/EXTENSIBILITY.md · 模块化架构与插件扩展开发指南](./docs/EXTENSIBILITY.md)**。

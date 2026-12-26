@@ -93,13 +93,15 @@ async def list_gallery(
     limit: int | None = None,
     paginated: bool = False,
     include_workflow: bool = False,
+    exclude_manga: bool = False,
 ):
     m = get_main()
     models = m.db.list('models')
     return m.gallery.filtered(
         q, favorite, album, model, date, tag,
         order=order, models=models, project=project, media_type=media_type,
-        lora=lora, page=page, limit=limit, paginated=paginated, include_workflow=include_workflow,
+        lora=lora, page=page, limit=limit, paginated=paginated,
+        include_workflow=include_workflow, exclude_manga=exclude_manga,
     )
 
 

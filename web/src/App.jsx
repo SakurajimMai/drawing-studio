@@ -387,7 +387,11 @@ export default function App() {
   useEffect(() => {
     const listener = () => navigate('gallery');
     window.addEventListener('studio:image', listener);
-    return () => window.removeEventListener('studio:image', listener);
+    window.addEventListener('studio:open-manga', listener);
+    return () => {
+      window.removeEventListener('studio:image', listener);
+      window.removeEventListener('studio:open-manga', listener);
+    };
   }, []);
 
   const reuse = p => {

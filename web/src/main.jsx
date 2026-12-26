@@ -4,4 +4,5 @@ import App from './App.jsx';
 import './styles.css';
 import './civitai-mobile.css';
 import './creative-studio.css';
+import './manga-reader.css';
 createRoot(document.getElementById('root')).render(<App/>);

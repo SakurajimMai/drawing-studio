@@ -4,7 +4,7 @@
 
 # Drawing Studio
 
-**ComfyUI Image & Video Studio · 4-Stage Comic / Doujinshi / Short Drama Creative Studio · Civitai LoRA Direct-to-Drive Hub · Private LLM Hosting (Qwen4 NInfer / Essay Humanizer v2.0) · 1-Click OAuth · Zero-Code Plugin Extensibility**
+**ComfyUI Image & Video Studio · 4-Stage Comic / Doujinshi / Short Drama Creative Studio · Dedicated Manga Bookshelf & Immersive Reader · Civitai LoRA Direct-to-Drive Hub · Private LLM Hosting (Qwen4 NInfer / Essay Humanizer v2.0) · 1-Click OAuth · Zero-Code Plugin Extensibility**
 
 [简体中文](./README.md) · **English**
 
@@ -22,7 +22,7 @@
   <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio Draw Workbench (Dark Desktop)" width="100%" />
 </a>
 
-> **[Try the Live Interactive Frontend Demo (GitHub Pages)](https://sakurajimmai.github.io/drawing-studio/)** (or `npm run build:demo` locally) — 100% browser-simulated, **zero compute cost**. Explore all **6 workbenches**, **45 built-in workflows**, the **4-Stage Creative Studio**, **Civitai Direct-to-Drive Hub**, **1-Click OAuth Wizard**, and **LLM Studio**.
+> **[Try the Live Interactive Frontend Demo (GitHub Pages)](https://sakurajimmai.github.io/drawing-studio/)** (or `npm run build:demo` locally) — 100% browser-simulated, **zero compute cost**. Explore all **6 workbenches**, **45 built-in workflows**, the **4-Stage Creative Studio**, **separated Gallery & Manga/Doujinshi Bookshelf with Immersive Reader**, **Civitai Direct-to-Drive Hub**, **1-Click OAuth Wizard**, and **LLM Studio**.
 
 </div>
 
@@ -36,7 +36,7 @@
 | :--- | :--- |
 | **Decoupled Compute, Storage & Control** | Lightweight FastAPI + SQLite WAL + React/Vite control plane stays usable even when GPUs are off — manage galleries, pull Civitai LoRAs, or storyboard & typeset comics at **0 CU** cost. Colab and Drive support **separate Google accounts via 1-click link login**. |
 | **Full Native ComfyUI + Dual Inference Engines** | Structured forms and dynamic `ui_schema` parameter panels abstract controls (supporting both ComfyUI API Format and LiteGraph JSON), with protected `/comfy/` access anytime. Integrated **LLM Studio** runs `NInfer` and `llama.cpp` on isolated Colab instances. |
-| **End-to-End Comic & Drama Pipeline** | Character turnaround bible → 0-CU local / LLM storyboard breakdown → Regional attention anti-bleed & MOSS spatial multi-panel generation → Halftone screentone + speech-bubble typesetting to `.cbz` / MiniMax H3 vertical drama splicing → Google Drive archival. |
+| **End-to-End Comic & Drama Pipeline** | Character turnaround bible → 0-CU local / LLM storyboard breakdown → Regional attention anti-bleed & MOSS spatial multi-panel generation → Halftone screentone + speech-bubble typesetting published to the separated Manga Bookshelf / `.cbz` or MiniMax H3 vertical drama splicing → Google Drive archival. |
 | **Modular & Zero-Invasion Extensibility** | Single `studio.sqlite3` database shared across Web UI and OpenAI-compatible `/v1/*` APIs; domain-decoupled packages with hot-reloadable `data/extensions/*.json` manifests and `data/plugins/*.py` sandboxed plugins. |
 
 ---
@@ -48,7 +48,7 @@
 | **🎨 Draw & Creative Studio** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious, MiniMax H3 dual-route video (`keyframes` & `continue`), SeedVR2 refinement; integrated **4-Stage Creative Studio**, MOSS visual coordinate composer, Markdown batch parser, mask painting, 1-tap LoRA trigger-word pills, and dynamic `ui_schema` custom parameter forms. |
 | **⏳ Tasks** | Immutable graph snapshots at submission, server-paginated history, `.part` resumable sync progress on failed/canceled transfers, per-stage timing breakdown, collapsible global floating progress pill, and live SSE updates. |
 | **📦 Models & Civitai Hub** | Scans 14 Drive model categories; built-in **Civitai LoRA search, arbitrary URL / Version ID / AIR (`urn:air:...`) resolver & 1-click pull to Google Drive** (`0600` token persistence), plus HuggingFace / `hf-mirror` / URL `8 MiB` bounded zero-disk streaming. |
-| **🖼️ Gallery** | 3-tier progressive media pipeline (`512×768` thumbnails → `1600px` WebP previews in 512 MB LRU → lossless originals in 256 MB LRU + HTTP `206` video streaming), Drive project folders, parameter reuse, frame extraction, multi-clip video concat, and batch ZIP export. |
+| **🖼️ Gallery & Manga Bookshelf** | **Separated Dual-View Library**: **Artwork Gallery** (3-tier progressive pipeline: `512×768` thumbnails → `1600px` WebP previews in 512 MB LRU → lossless originals in 256 MB LRU + HTTP `206` video streaming, automatically hiding packaged manga pages/strips by default, with Drive project folders, parameter reuse, frame extraction, video concat & 1-click batch-to-manga packaging) and **Manga & Doujinshi Bookshelf** (full-screen immersive **Manga Reader** with Japanese RTL / LTR / desktop double-page spreads & cover/wide-CG offset / seamless Webtoon scroll, true layout-box zoom, reading progress persistence, series chapter navigation, smart uncollected project discovery, and `ComicInfo.xml` `.cbz` import & export). |
 | **🖥️ Machine & Quota** | Hot-swappable multi-account Colab OAuth slots, anti-downgrade GPU queue hunting, `High-RAM` toggle, dual ComfyUI ports (`8188/8189`), and split image/LLM CU consumption tracking. |
 | **🧠 LLM Studio** | Dual-engine runner for `NInfer` (`Qwen4-35B-A3B` L4 256K / G4 512K) & `llama.cpp` (`Essay Humanizer v2.0` 4B/9B / `Qwen3.8` GGUF), exposing OpenAI Chat / Completions / Embeddings / Responses APIs with Keep-Alive WS pooling, SSE heartbeats, and optional `frpc`. |
 
@@ -65,7 +65,7 @@ Open **Creative Studio** from the Draw header for a guided 4-stage production pi
 | **① Character Bible** | Lock multi-character appearance anchor tags, outfit descriptors, and character LoRA weights (with automatic trigger deduplication); generate front/side/back sheets in one click via `doujin-char-turnaround`. |
 | **② Storyboard Director** | Choose **0-CU local rule-based breakdown** (extracts dialogue speakers, ECU/shot cues, and ending beats) or **LLM Studio** structured storyboarding for comic panels, doujinshi booklets, and `9:16` vertical drama shots. |
 | **③ Shot Production** | Isolates per-workflow baked parameters and queues batch shots: `comic-illustrious-regional` (regional attention preventing two-character color bleed), `comic-manga-screentone`, `comic-moss-multipanel-hd`, `doujin-cover-cg`, and `drama-vertical-keyframe`. |
-| **④ Finalizer & Packaging** | Built-in CJK typesetting (`fonts-wqy-microhei`) speech bubbles, halftone screentone filter, RTL/LTR reading order, one-click export to **`ComicInfo.xml`-compliant `.cbz` archives** or **long webtoon strips**, plus MiniMax H3 keyframe continuation & `ffmpeg` drama splicing. |
+| **④ Finalizer & Packaging** | Built-in CJK typesetting (`fonts-wqy-microhei`) speech bubbles, halftone screentone filter, RTL/LTR reading order, **1-click publishing to the separated Manga & Doujinshi Bookshelf with instant immersive reading**, export to **`ComicInfo.xml`-compliant `.cbz` archives** or **long webtoon strips**, plus MiniMax H3 keyframe continuation & `ffmpeg` drama splicing. |
 
 ---
 
@@ -321,8 +321,8 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 
 Drawing Studio is organized into domain-focused packages with a **dual-track, zero-core-invasion extension engine**:
 
-- **Backend Domain Packages**: `backend/routers/` (9 domain route modules), `backend/workflow_engine/` (`ui_schema` inference & coercion, dynamic loader registry, `WorkflowMutator`, regional attention & H3/SeedVR2 compilers), `backend/studio_engine/` (blueprint & page-template registries, storyboarder, screentone/bubble compositor, `.cbz` exporter), and `backend/extensions.py`.
-- **Frontend Domain Packages**: `web/src/domain/` (priority-weighted workflow category registry & sync state), `web/src/components/{draw,pickers,studio}/` (dynamic custom parameter panel, pickers, 4-stage Creative Studio), and `web/src/demo/` (pluggable client router).
+- **Backend Domain Packages**: `backend/routers/` (10 domain route modules incl. `/api/manga*`), `backend/manga.py` (gallery/manga separation, uncollected manga discovery & safe `.cbz` import/export), `backend/workflow_engine/` (`ui_schema` inference & coercion, dynamic loader registry, `WorkflowMutator`, regional attention & H3/SeedVR2 compilers), `backend/studio_engine/` (blueprint & page-template registries, storyboarder, screentone/bubble compositor, `.cbz` exporter), and `backend/extensions.py`.
+- **Frontend Domain Packages**: `web/src/domain/` (priority-weighted workflow category registry & sync state), `web/src/components/{MangaBookshelf,MangaReader}.jsx` + `web/src/mangaUtils.js` (dedicated Manga & Doujinshi Bookshelf and immersive reader), `web/src/components/{draw,pickers,studio}/` (dynamic custom parameter panel, pickers, 4-stage Creative Studio), and `web/src/demo/` (pluggable client router).
 - **Zero-Code JSON Manifests (`data/extensions/*.json`)**: Register catalog models, download packs, third-party ComfyUI loader node mappings, Creative Studio blueprints, and comic page templates — hot-reloadable anytime via `POST /api/extensions/reload`.
 - **Sandboxed Python Plugins (`data/plugins/*.py`)**: Mount authenticated FastAPI sub-routers (`/api/ext/<plugin_id>/*`), `WorkflowMutator` graph hooks, and lifecycle listeners via `register(ctx)` with automatic fault isolation and rollback.
 - Full developer guide & runnable templates: **[docs/EXTENSIBILITY.md](./docs/EXTENSIBILITY.md)**.

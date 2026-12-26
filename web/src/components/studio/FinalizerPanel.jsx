@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, Images, Sparkles } from 'lucide-react';
+import { BookOpen, Download, Images, Sparkles } from 'lucide-react';
 import { Button, Field } from '../../ui';
 import { BUBBLE_STYLES, TONE_MODES } from '../../creativeStudio';
 import OrderedAssetChecklist from './OrderedAssetChecklist';
@@ -49,6 +49,7 @@ export default function FinalizerPanel(props) {
     onAutoFillPanels,
     onComposePage,
     onExportBooklet,
+    onPublishMangaBook,
     onViewGallery,
   } = props;
 
@@ -238,7 +239,7 @@ export default function FinalizerPanel(props) {
             <p className="small muted">{composedItem.params?.prompt || composedItem.filename}</p>
           </div>
           <Button className="mini-btn" onClick={onViewGallery}>
-            前往图库查看原图
+            前往漫画书架查看
           </Button>
         </div>
       )}
@@ -287,12 +288,18 @@ export default function FinalizerPanel(props) {
 
         <div className="row wrap end" style={{ gap: '8px' }}>
           <Button disabled={!!busyMsg || !bookletIds.length} onClick={() => onExportBooklet('webtoon_strip')}>
-            拼接为竖屏条漫长图入库 ({bookletIds.length})
+            拼接为竖屏条漫长图 ({bookletIds.length})
           </Button>
-          <Button primary disabled={!!busyMsg || !bookletIds.length} onClick={() => onExportBooklet('cbz')}>
+          <Button disabled={!!busyMsg || !bookletIds.length} onClick={() => onExportBooklet('cbz')}>
             <Download size={15} />
-            导出标准 .CBZ 同人志漫画包 ({bookletIds.length} 页)
+            导出 .CBZ 漫画包 ({bookletIds.length} 页)
           </Button>
+          {onPublishMangaBook && (
+            <Button primary disabled={!!busyMsg || !bookletIds.length} onClick={() => onPublishMangaBook(true)}>
+              <BookOpen size={15} />
+              上架至漫画书架并阅读 ({bookletIds.length} 页)
+            </Button>
+          )}
         </div>
       </div>
     </div>

@@ -1,0 +1,340 @@
+"""Tests for Manga & Doujinshi Bookshelf, Gallery/Manga separation, CBZ import/export, and edge cases."""
+from __future__ import annotations
+
+import io
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import httpx
+from PIL import Image
+
+if 'DRAWING_DATA' not in os.environ:
+    os.environ['DRAWING_DATA'] = tempfile.mkdtemp(prefix='drawing-test-manga-')
+
+from . import main
+from .auth import Auth
+from .database import Database
+from .gallery import Gallery
+from .manga import natural_sort_key, parse_comic_info_xml_safe
+from .test_gallery_projects import FakeDrive
+
+
+def _png_bytes(size=(600, 850), color=(40, 90, 160)) -> bytes:
+    buf = io.BytesIO()
+    Image.new('RGB', size, color).save(buf, format='PNG')
+    return buf.getvalue()
+
+
+class MangaBookshelfAndSeparationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+        self.orig_db = main.db
+        self.orig_auth = main.auth
+        self.orig_drive = main.drive
+        self.orig_gallery = main.gallery
+        self.orig_data = main.DATA
+
+        self.db = Database(self.root / 'studio.sqlite3')
+        self.db.save('settings', {
+            'id': 'main',
+            'password_hash': main.password_hash('test-pass'),
+            'prune_local_after_archive': False,
+        })
+        self.drive = FakeDrive()
+        self.gallery = Gallery(self.db, self.drive, self.root, settings=lambda: self.db.get('settings', 'main') or {})
+
+        main.DATA = self.root
+        main.db = self.db
+        main.auth = Auth(self.db)
+        main.drive = self.drive
+        main.gallery = self.gallery
+
+        token = main.auth.login('test-pass')
+        self.cookies = {'drawing_session': token}
+
+    async def asyncTearDown(self):
+        await self.gallery.close()
+        main.DATA = self.orig_data
+        main.db = self.orig_db
+        main.auth = self.orig_auth
+        main.drive = self.orig_drive
+        main.gallery = self.orig_gallery
+
+    async def test_gallery_and_manga_separation_crud_and_chapter_siblings(self):
+        # 1. Seed pure gallery illustrations + manga pages
+        illust1 = await self.gallery.archive('t-ill-1', _png_bytes((800, 1100), (180, 90, 90)), 'illust1.png', {'prompt': 'portrait 1'}, project='插画集')
+        illust2 = await self.gallery.archive('t-ill-2', _png_bytes((800, 1100), (90, 160, 120)), 'illust2.png', {'prompt': 'portrait 2'}, project='插画集')
+
+        p1 = await self.gallery.archive('t-m-1', _png_bytes((1200, 1700), (40, 40, 50)), 'c1_p1.png', {'prompt': 'cover'}, project='星屑同人本')
+        p2 = await self.gallery.archive('t-m-2', _png_bytes((1200, 1700), (80, 80, 90)), 'c1_p2.png', {'mode': 'studio_compose', 'prompt': 'composed page'}, project='星屑同人本')
+        self.db.save('gallery', {'id': p2['id'], 'tags': ['漫画拼版', 'screentone']})
+        p3 = await self.gallery.archive('t-m-3', _png_bytes((1792, 1200), (120, 90, 40)), 'c1_spread.png', {'prompt': 'spread cg'}, project='星屑同人本')
+
+        ch2_p1 = await self.gallery.archive('t-m-4', _png_bytes((1200, 1700), (70, 90, 150)), 'c2_p1.png', {'prompt': 'ch2 cover'}, project='星屑同人本')
+
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://studio.local', cookies=self.cookies)
+        self.addAsyncCleanup(client.aclose)
+
+        # Before creating a book: composed page p2 is already recognized as manga asset & excluded when exclude_manga=true
+        gal_sep_before = (await client.get('/api/gallery?exclude_manga=true&paginated=true&page=1&limit=20')).json()
+        sep_before_ids = {i['id'] for i in gal_sep_before['items']}
+        self.assertIn(illust1['id'], sep_before_ids)
+        self.assertNotIn(p2['id'], sep_before_ids)
+
+        # Discovery surfaces uncollected p2 and the '星屑同人本' project
+        shelf0 = (await client.get('/api/manga')).json()
+        self.assertEqual(shelf0['total'], 0)
+        self.assertIn(p2['id'], {x['id'] for x in shelf0['uncollected_pages']})
+        self.assertIn('星屑同人本', {x['project'] for x in shelf0['suggested_projects']})
+
+        # 2. Publish Chapter 1 (Doujinshi RTL) and Chapter 2 in the same series
+        c1_resp = await client.post('/api/manga', json={
+            'title': '星屑残响 第一卷',
+            'kind': 'doujinshi',
+            'author': 'Studio Circle',
+            'series': '星屑残响',
+            'chapter_label': '第1话',
+            'project': '星屑同人本',
+            'reading_mode': 'rtl',
+            'double_page': True,
+            'hide_pages_in_gallery': True,
+            'page_ids': [p1['id'], p2['id'], p3['id']],
+        })
+        self.assertEqual(c1_resp.status_code, 201, c1_resp.text)
+        c1 = c1_resp.json()
+        self.assertEqual(c1['page_count'], 3)
+        self.assertEqual(c1['reading_mode'], 'rtl')
+        self.assertTrue(c1['double_page'])
+        self.assertEqual(c1['cover_id'], p1['id'])
+
+        c2_resp = await client.post('/api/manga', json={
+            'title': '星屑残响 第二卷',
+            'kind': 'doujinshi',
+            'series': '星屑残响',
+            'chapter_label': '第2话',
+            'page_ids': [ch2_p1['id']],
+        })
+        self.assertEqual(c2_resp.status_code, 201)
+        c2 = c2_resp.json()
+
+        # 3. Verify Gallery (exclude_manga=true) ONLY contains illust1 & illust2!
+        gal_clean = (await client.get('/api/gallery?exclude_manga=true&paginated=true&page=1&limit=20')).json()
+        self.assertEqual(gal_clean['total'], 2)
+        self.assertEqual({i['id'] for i in gal_clean['items']}, {illust1['id'], illust2['id']})
+
+        # Legacy / default /api/gallery without exclude_manga still returns all 6 records cleanly
+        gal_all = (await client.get('/api/gallery?paginated=true&page=1&limit=20')).json()
+        self.assertEqual(gal_all['total'], 6)
+
+        # 4. Verify prev_book / next_book chapter navigation
+        c1_detail = (await client.get(f"/api/manga/{c1['id']}")).json()
+        self.assertIsNone(c1_detail['prev_book'])
+        self.assertEqual(c1_detail['next_book']['id'], c2['id'])
+
+        c2_detail = (await client.get(f"/api/manga/{c2['id']}")).json()
+        self.assertEqual(c2_detail['prev_book']['id'], c1['id'])
+        self.assertIsNone(c2_detail['next_book'])
+
+        # 5. Reorder pages and toggle favorite via PATCH
+        patched = await client.patch(f"/api/manga/{c1['id']}", json={
+            'favorite': True,
+            'page_ids': [p3['id'], p2['id'], p1['id']],
+            'cover_id': p3['id'],
+        })
+        self.assertEqual(patched.status_code, 200)
+        self.assertTrue(patched.json()['favorite'])
+        self.assertEqual([pg['id'] for pg in patched.json()['pages']], [p3['id'], p2['id'], p1['id']])
+
+        # 6. Removing c2 from shelf (delete_pages=false) keeps ch2_p1 alive and restores it to gallery
+        del_resp = await client.delete(f"/api/manga/{c2['id']}")
+        self.assertEqual(del_resp.status_code, 200)
+        self.assertIsNotNone(self.db.get('gallery', ch2_p1['id']))
+        gal_after_unbind = (await client.get('/api/gallery?exclude_manga=true&paginated=true&page=1&limit=20')).json()
+        self.assertIn(ch2_p1['id'], {i['id'] for i in gal_after_unbind['items']})
+
+    async def test_cbz_export_and_import_roundtrip_natural_sort_and_security_guards(self):
+        p1 = await self.gallery.archive('t-1', _png_bytes((500, 700), (200, 60, 60)), 'page1.png', {'prompt': 'p1'})
+        p2 = await self.gallery.archive('t-2', _png_bytes((500, 700), (60, 180, 90)), 'page2.png', {'prompt': 'p2'})
+
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://studio.local', cookies=self.cookies)
+        self.addAsyncCleanup(client.aclose)
+
+        created = (await client.post('/api/manga', json={
+            'title': '机房巡逻志',
+            'kind': 'doujinshi',
+            'author': 'Mai Studio',
+            'series': '机房系列',
+            'summary': '同人志阅读导出回环测试',
+            'reading_mode': 'rtl',
+            'page_ids': [p1['id'], p2['id']],
+        })).json()
+
+        # Export CBZ from Bookshelf
+        cbz_resp = await client.get(f"/api/manga/{created['id']}/cbz")
+        self.assertEqual(cbz_resp.status_code, 200)
+        self.assertEqual(cbz_resp.headers['content-type'], 'application/vnd.comicbook+zip')
+
+        # Import a custom CBZ with natural numbering (1.png, 2.png, 10.png) + __MACOSX junk + traversal entry
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                'ComicInfo.xml',
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<ComicInfo><Title>导入测试刊</Title><Writer>测试社团</Writer><Manga>YesAndRightToLeft</Manga></ComicInfo>',
+            )
+            zf.writestr('__MACOSX/._01.png', b'junk')
+            zf.writestr('../evil.png', _png_bytes((100, 100), (0, 0, 0)))
+            zf.writestr('chapter/10.png', _png_bytes((400, 620), (10, 20, 200)))
+            zf.writestr('chapter/2.png', _png_bytes((400, 560), (20, 200, 10)))
+            zf.writestr('chapter/1.png', _png_bytes((400, 500), (200, 20, 10)))
+
+        imp_resp = await client.post(
+            '/api/manga/import-cbz',
+            files={'file': ('imported_doujin.cbz', buf.getvalue(), 'application/vnd.comicbook+zip')},
+            data={'project': 'CBZ归档'},
+        )
+        self.assertEqual(imp_resp.status_code, 201, imp_resp.text)
+        imported = imp_resp.json()
+        self.assertEqual(imported['title'], '导入测试刊')
+        self.assertEqual(imported['author'], '测试社团')
+        self.assertEqual(imported['reading_mode'], 'rtl')
+        self.assertEqual(imported['page_count'], 3)
+        # Verify natural sort order: 1.png (h=500) -> 2.png (h=560) -> 10.png (h=620)
+        self.assertEqual([pg['height'] for pg in imported['pages']], [500, 560, 620])
+
+        # Imported CBZ pages must not leak into separated Artwork Gallery
+        gal_clean = (await client.get('/api/gallery?exclude_manga=true&paginated=true')).json()
+        imported_ids = {pg['id'] for pg in imported['pages']}
+        self.assertFalse(imported_ids & {g['id'] for g in gal_clean['items']})
+
+        # Error & security edge cases
+        bad_zip = await client.post(
+            '/api/manga/import-cbz',
+            files={'file': ('broken.cbz', b'not-a-zip', 'application/octet-stream')},
+        )
+        self.assertEqual(bad_zip.status_code, 400)
+
+        empty_zip_buf = io.BytesIO()
+        with zipfile.ZipFile(empty_zip_buf, 'w') as zf:
+            zf.writestr('readme.txt', 'no images here')
+        empty_cbz = await client.post(
+            '/api/manga/import-cbz',
+            files={'file': ('empty.cbz', empty_zip_buf.getvalue(), 'application/zip')},
+        )
+        self.assertEqual(empty_cbz.status_code, 400)
+
+        # XML entity bomb rejection & mixed-type natural sort safety
+        xxe_xml = b'<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">]><ComicInfo><Title>&lol;</Title></ComicInfo>'
+        self.assertEqual(parse_comic_info_xml_safe(xxe_xml), {})
+        mixed_names = ['p10.png', '2.png', 'cover.png', '1.png', 'p2.png']
+        self.assertEqual(sorted(mixed_names, key=natural_sort_key), ['1.png', '2.png', 'cover.png', 'p2.png', 'p10.png'])
+
+        # Validation guards on POST /api/manga
+        no_pages = await client.post('/api/manga', json={'title': '空书', 'page_ids': []})
+        self.assertEqual(no_pages.status_code, 400)
+
+        missing_page = await client.post('/api/manga', json={'title': '缺失页', 'page_ids': ['non-existent-id']})
+        self.assertEqual(missing_page.status_code, 404)
+
+        bad_body = await client.post('/api/manga', content=b'["array"]', headers={'content-type': 'application/json'})
+        self.assertEqual(bad_body.status_code, 400)
+
+    async def test_deleted_gallery_pages_project_rename_index_stats_and_pruned_cbz_export(self):
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://studio.local', cookies=self.cookies)
+        self.addAsyncCleanup(client.aclose)
+
+        # 1. Duplicate page_ids are deduplicated cleanly
+        p1 = await self.gallery.archive('t-del-1', _png_bytes((600, 850), (110, 50, 70)), 'd1.png', {'prompt': 'd1'}, project='旧漫本名')
+        p2 = await self.gallery.archive('t-del-2', _png_bytes((600, 850), (50, 110, 70)), 'd2.png', {'prompt': 'd2'}, project='旧漫本名')
+        p3 = await self.gallery.archive('t-del-3', _png_bytes((600, 850), (70, 50, 130)), 'd3.png', {'prompt': 'd3'}, project='替补新页')
+
+        book_resp = await client.post('/api/manga', json={
+            'title': '删页与重命名测试刊',
+            'kind': 'doujinshi',
+            'project': '旧漫本名',
+            'page_ids': [p1['id'], p2['id'], p1['id']],
+        })
+        self.assertEqual(book_resp.status_code, 201)
+        book = book_resp.json()
+        self.assertEqual(book['page_ids'], [p1['id'], p2['id']])
+        self.assertEqual(book['page_count'], 2)
+
+        # 2. Renaming project updates manga_books.project too
+        ren = await client.patch('/api/gallery/projects/旧漫本名', json={'name': '新漫本名'})
+        self.assertEqual(ren.status_code, 200)
+        by_new_proj = (await client.get('/api/manga?project=新漫本名')).json()
+        self.assertEqual(by_new_proj['total'], 1)
+        self.assertEqual(by_new_proj['items'][0]['project'], '新漫本名')
+
+        # 3. list_projects uses gallery_index without calling db.list('gallery')
+        orig_list = self.db.list
+        gallery_full_scans = []
+
+        def _guarded_list(kind):
+            if kind == 'gallery':
+                gallery_full_scans.append(kind)
+            return orig_list(kind)
+
+        self.db.list = _guarded_list
+        try:
+            proj_stats = self.gallery.list_projects()
+        finally:
+            self.db.list = orig_list
+        self.assertEqual(gallery_full_scans, [], 'list_projects() must read gallery_index instead of full records scan')
+        self.assertEqual(proj_stats['gallery_only']['total'], 1)  # only p3 is outside hidden book
+
+        # 4. Pruned local originals: export CBZ re-fetches all pages from Drive cleanly
+        self.db.save('settings', {
+            'id': 'main',
+            'password_hash': main.password_hash('test-pass'),
+            'prune_local_after_archive': True,
+        })
+        for pid in (p1['id'], p2['id']):
+            row = self.db.get('gallery', pid)
+            await self.gallery.retry_archive(row)
+        await self.gallery.prune_local_originals()
+        self.assertFalse(Path(self.db.get('gallery', p1['id'])['local_path']).exists())
+        self.assertFalse(Path(self.db.get('gallery', p2['id'])['local_path']).exists())
+
+        pruned_cbz = await client.get(f"/api/manga/{book['id']}/cbz")
+        self.assertEqual(pruned_cbz.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(pruned_cbz.content), 'r') as zf:
+            img_entries = [n for n in zf.namelist() if n.endswith('.png')]
+            self.assertEqual(len(img_entries), 2)
+
+        # 5. Delete ALL underlying gallery images of the book -> page_ids becomes [] (no dead IDs!)
+        batch_del = await client.post('/api/gallery/batch', json={'ids': [p1['id'], p2['id']], 'action': 'delete'})
+        self.assertEqual(batch_del.status_code, 200)
+
+        empty_detail = (await client.get(f"/api/manga/{book['id']}")).json()
+        self.assertEqual(empty_detail['page_count'], 0)
+        self.assertEqual(empty_detail['page_ids'], [])
+        self.assertEqual(empty_detail['cover_id'], '')
+        self.assertEqual(empty_detail['missing_page_count'], 2)
+
+        # Metadata PATCH on 0-page book must succeed (no IndexError)
+        fav_patch = await client.patch(f"/api/manga/{book['id']}", json={'favorite': True})
+        self.assertEqual(fav_patch.status_code, 200)
+        self.assertTrue(fav_patch.json()['favorite'])
+
+        # Re-assigning a live page via PATCH works cleanly
+        recover_patch = await client.patch(f"/api/manga/{book['id']}", json={'page_ids': [p3['id']]})
+        self.assertEqual(recover_patch.status_code, 200)
+        self.assertEqual(recover_patch.json()['page_count'], 1)
+        self.assertEqual(recover_patch.json()['page_ids'], [p3['id']])
+
+        # Deleting project clears manga_books.project cleanly
+        del_proj = await client.delete('/api/gallery/projects/新漫本名?unassign=true')
+        self.assertEqual(del_proj.status_code, 200)
+        after_proj_del = (await client.get(f"/api/manga/{book['id']}")).json()
+        self.assertEqual(after_proj_del['project'], '')
+
+
+if __name__ == '__main__':
+    unittest.main()

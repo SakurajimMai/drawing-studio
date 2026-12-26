@@ -7,12 +7,13 @@
 ## 1. 版本基线与演进历史
 
 - **源码基线版本**：`1.1.2`（`backend/main.py` 中的 `FastAPI(..., version='1.1.2')`、`GET /api/health` 返回 `{"ok": true, "version": "1.1.2"}`、`web/package.json` 版本号 `1.1.2`、`android/app/build.gradle` `versionName "1.1.2"`）。
-- **`1.1.2` 全栈模块化与五大核心升级（漫剧创作工坊、Civitai 在线中心、极简一键 OAuth、响应式 UI、插件扩展体系）**：
+- **`1.1.2` 全栈模块化与六大核心升级（画廊/漫画分离书架与沉浸式阅读器、漫剧创作工坊、Civitai 在线中心、极简一键 OAuth、响应式 UI、插件扩展体系）**：
+  - **画廊与漫画/同人志分离书架及全屏沉浸式漫画阅读器**：新增 [backend/manga.py](./backend/manga.py)、[backend/routers/manga_routes.py](./backend/routers/manga_routes.py)、[web/src/components/MangaBookshelf.jsx](./web/src/components/MangaBookshelf.jsx)、[web/src/components/MangaReader.jsx](./web/src/components/MangaReader.jsx)、[web/src/mangaUtils.js](./web/src/mangaUtils.js) 与 [web/src/manga-reader.css](./web/src/manga-reader.css)，在 [Gallery.jsx](./web/src/pages/Gallery.jsx) 实现顶栏双视图隔离（「画廊 · 插画与视频」默认开启 `exclude_manga=true` 并读取基于 `gallery_index` 的 `gallery_only` 项目统计，自动隐藏已编入书架的漫画页与拼版原稿，同时支持画廊多选一键编入漫画刊物；「漫画 · 章节与同人志」独立管理漫画章节、同人志与条漫长卷）；内置全屏沉浸式阅读器（支持日漫右翻 `rtl` / 国漫左翻 `ltr` / 宽屏双页跨页与首页独立封面及横版跨页 CG 自动识别 / 条漫竖屏无缝卷轴 `webtoon`、真实布局尺寸无裁剪缩放与双指捏合/拖拽平移、触控三区点按与左右滑屏翻页、`localStorage` 阅读进度记忆、同系列/同项目 `prev_book` / `next_book` 上下话直跳、护眼底色切换）、未成册漫画项目与散页智能发现、安全 `.cbz` 导入（含防 XXE 的 `ComicInfo.xml` 解析、防路径穿越与 `200 MB` / 单页 `40 MB` 解压炸弹限制及自然序页码排序）与自动回源 Drive 的标准 `.cbz` 导出，并与创作工坊 [FinalizerPanel.jsx](./web/src/components/studio/FinalizerPanel.jsx) 一键上架阅读及桌面/移动端筛选工具栏防竖排折行样式打通；
   - **Google Drive & Google Colab 极简一键授权链接登录**：重构 [backend/oauth_flow.py](./backend/oauth_flow.py)、[backend/routers/oauth_routes.py](./backend/routers/oauth_routes.py) 与 [web/src/components/OAuthPanel.jsx](./web/src/components/OAuthPanel.jsx)，支持**全局共享客户端凭证**（`POST /api/oauth/client`，仅需导入一次 `client_secret.json` 即可在 Drive 与多 Colab 账号间共用）、**`127.0.0.1` 临时回环回调监听**与前端流状态自动轮询（`GET /api/oauth/flows/{flow_id}`）、远程无域名剪贴板一键绑定、免回调设备码登录（Device Flow）以及免 7 天过期/免 Google 审核发布正式版的 `drive.file` 非敏感权限模式（详见 [docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)）；
   - **Civitai LoRA 在线搜索与一键直拉 Drive + 生图 API 增强**：新增 [backend/civitai.py](./backend/civitai.py)、[web/src/components/CivitaiPanel.jsx](./web/src/components/CivitaiPanel.jsx) 与 [web/src/civitaiHelpers.js](./web/src/civitaiHelpers.js)，支持关键词/类型/底模家族/排序/NSFW 在线检索（`GET /api/civitai/search`）、任意模型页 URL / Version ID / AIR URN（`urn:air:...`）智能解析（`POST /api/civitai/resolve`）与一键流式拉取至 Google Drive（`POST /api/civitai/pull`，自动记录触发词与底模家族），Civitai Token 以 `0600` 权限安全持久化；同时增强 `GET /api/loras`、`GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`、`POST /api/tasks`（支持 `"name:0.8"`、`"<lora:name:0.8>"`、`{"civitai_version_id": ...}` 简写与 `auto_trigger_words` 触发词自动补全）及 [ops/download_models.py](./ops/download_models.py) `--civitai` CLI；
   - **全站桌面端与移动端 UI 响应式升级**：新增 [web/src/civitai-mobile.css](./web/src/civitai-mobile.css)，配备移动端底部固定安全区主导航（含运行中任务数角标与 LLM 在线呼吸灯）、Bottom-Sheet 抽屉弹窗、44px+ 触控热区适配、绘图页 LoRA 触发词胶囊一键插入（兼容普通文本与 MOSS 坐标 JSON），以及 [Settings.jsx](./web/src/pages/Settings.jsx) 内置交互式 `cURL` / `Python` API 调用示例生成器；
   - **漫画、同人志、AI 短剧 6 套专精工作流与四阶段可视化「创作工坊」**：新增 6 套公开工作流（`comic-illustrious-regional`、`comic-manga-screentone`、`comic-moss-multipanel-hd`、`doujin-char-turnaround`、`doujin-cover-cg`、`drama-vertical-keyframe`，总计 **37 个公开工作流 + 8 个代码原生 = 45 个内置工作流**），以及 [backend/creative_studio.py](./backend/creative_studio.py)、[backend/studio_engine/](./backend/studio_engine/)、[web/src/components/CreativeStudioModal.jsx](./web/src/components/CreativeStudioModal.jsx)、[web/src/components/studio/](./web/src/components/studio/) 与 [web/src/creativeStudio.js](./web/src/creativeStudio.js)，打通「角色设定锁定 & 三视图 → 0 CU 本地 / LLM 剧本拆镜 → 分区防串色 / MOSS 批量出图 → 半色调网点 + 中文字体（`fonts-wqy-microhei`）对白气泡拼版导出 `ComicInfo.xml` 标准 `.cbz` / 条漫长图 / H3 短剧拼接」完整闭环；
-  - **全栈代码去重、领域模块化拆分与插件/JSON 热扩展体系**：将后端核心大文件拆分为 [backend/routers/](./backend/routers/)（9 大领域路由）、[backend/workflow_engine/](./backend/workflow_engine/)、[backend/studio_engine/](./backend/studio_engine/)，前端拆分为 [web/src/domain/](./web/src/domain/)、[web/src/components/draw/](./web/src/components/draw/)、[web/src/components/pickers/](./web/src/components/pickers/)、[web/src/components/studio/](./web/src/components/studio/)、[web/src/demo/](./web/src/demo/)；新增 [backend/extensions.py](./backend/extensions.py) 支持 `data/extensions/*.json` 零代码声明式在线热重载（`POST /api/extensions/reload`）、`data/plugins/*.py` 异常隔离沙箱插件、工作流 `ui_schema` 自动参数面板（`WorkflowCustomParamsPanel.jsx`）及开发手册 [docs/EXTENSIBILITY.md](./docs/EXTENSIBILITY.md)。
+  - **全栈代码去重、领域模块化拆分与插件/JSON 热扩展体系**：将后端核心大文件拆分为 [backend/routers/](./backend/routers/)（10 大领域路由，含 `manga_routes.py`）、[backend/workflow_engine/](./backend/workflow_engine/)、[backend/studio_engine/](./backend/studio_engine/)，前端拆分为 [web/src/domain/](./web/src/domain/)、[web/src/components/draw/](./web/src/components/draw/)、[web/src/components/pickers/](./web/src/components/pickers/)、[web/src/components/studio/](./web/src/components/studio/)、[web/src/demo/](./web/src/demo/)；新增 [backend/extensions.py](./backend/extensions.py) 支持 `data/extensions/*.json` 零代码声明式在线热重载（`POST /api/extensions/reload`）、`data/plugins/*.py` 异常隔离沙箱插件、工作流 `ui_schema` 自动参数面板（`WorkflowCustomParamsPanel.jsx`）及开发手册 [docs/EXTENSIBILITY.md](./docs/EXTENSIBILITY.md)。
 - **`1.1.1` → `1.1.2` 核心变更（OpenAI Responses API、LLM 传输硬化与 Issues #17–#20）**：
   - 支持 OpenAI `POST /v1/responses`、`POST /v1/responses/input_tokens`、`GET /v1/models/{model_id}` 能力元数据（`capabilities` / `supported_reasoning_efforts`）与单模型别名自动兜底重写；
   - LLM 代理大请求自动 `zlib` 压缩（`>= 4 KiB`）与 `> 1.5 MB` 远端临时文件分片写入、长上下文 Prefill 期间每 15s 输出 `: keep-alive` SSE 心跳；
@@ -127,7 +128,7 @@
    - 支持上传 ComfyUI **API Format JSON** 或 **LiteGraph UI Workflow JSON**（有就绪 GPU 时自动调用 `/object_info` 转换为 API 图）。
    - 支持动态 LoRA 槽位匹配（优先按 `node_id` 精确匹配，其次按文件名匹配；未命中槽位且已启用的 LoRA 自动串接追加到模型链尾部）。
 
-### 2.4 图库、三层媒体与 Drive 项目文件夹（`web/src/pages/Gallery.jsx` + `backend/gallery.py`）
+### 2.4 图库、独立漫画书架、三层媒体与 Drive 项目文件夹（`web/src/pages/Gallery.jsx` + `web/src/components/MangaBookshelf.jsx` + `backend/gallery.py` + `backend/manga.py`）
 
 1. **Google Drive Scheme A 目录结构**：
    - `DrawingStudio/outputs/projects/<项目名>/`：存放按项目归档的原始媒体文件与同名 `<id>.json` 元数据旁车；
@@ -145,6 +146,10 @@
    - 批量操作（`POST /api/gallery/batch`）：打包下载 ZIP（含原图/原视频与 `.json` 旁车）、批量改项目、批量打标、批量收藏、批量删除（同步移入 Drive 回收站）。
    - 抽取关键帧（`POST /api/gallery/{id}/extract-frame`）：抽取视频首帧或尾帧为 PNG 存入 `/api/uploads/` 供图生图/视频续写直接引用。
    - 多段视频拼接（`POST /api/gallery/concat`）：通过 `ffmpeg` 按序合并多个图库视频，支持 `trim_overlap_frames`（`0..240`，以 24fps 为时间基准自动折算重叠裁剪）和 `video_crf` 控制，自动继承首段视频的项目归属。
+5. **画廊与漫画/同人志分离书架及沉浸式漫画阅读模式（`MangaBookshelf.jsx` + `MangaReader.jsx` + `backend/manga.py`）**：
+   - **双视图隔离**：图库顶部提供「画廊 · 插画与视频」与「漫画 · 章节与同人志」切换器。画廊视图默认传 `exclude_manga=true`（并结合 `GET /api/gallery/projects` 返回的 `gallery_only` 索引统计），自动隐藏已上架且开启 `hide_pages_in_gallery` 的漫画页、`.cbz` 导入页及 `studio_compose` / `webtoon_strip` 拼版成品，也可随时点「含漫画原稿」临时检视；移出书架（默认 `delete_pages=false`）仅解除成册编排，不删原图并自动恢复画廊展示。
+   - **沉浸式漫画阅读器**：支持日漫/同人志右起翻页（`rtl`，双页并排时遵循右早左晚视觉槽位、左侧点按/右滑翻下一页）、国漫左起翻页（`ltr`）、条漫竖屏无缝卷轴（`webtoon`，可切 `0px` / `12px` 间距）、宽屏双页跨页（首页独立封面开关 + 横版跨页 CG `w/h >= 1.18` 自动独占单跨页）、真实布局框缩放（`100%..225%` 按钮与移动端双指捏合缩放，杜绝 CSS `transform: scale` 负坐标裁剪）、缩略图胶片跳页、同系列/同项目上下话直跳与阅读进度自动持久化。
+   - **未成册发现与 `.cbz` 闭环**：自动扫描未入册漫画候选页与漫画项目文件夹供一键速读或打包成册；支持导入外部 `.cbz` / `.zip`（自动解析 `ComicInfo.xml` 标题/作者/系列/右翻方向、自然序排页并标记 `manga_only=True`）及按当前阅读方向导出标准 `.cbz`（即使本地已执行 `prune_local_after_archive` 亦会自动并发从 Drive 回源原图打包）。
 
 ### 2.5 机器控制台与设置（`web/src/pages/Machine.jsx` + `web/src/pages/Settings.jsx`）
 
@@ -169,7 +174,7 @@
 
 | 路径 | 职责说明 |
 | :--- | :--- |
-| [backend/main.py](./backend/main.py) & [backend/routers/](./backend/routers/) | FastAPI 应用入口（生命周期 `lifespan`、中间件鉴权、状态容器与空闲看门狗），领域路由拆分为 `auth_settings.py`、`oauth_routes.py`、`runtime_routes.py`、`llm_routes.py`、`models_routes.py`、`tasks_workflows_routes.py`、`gallery_routes.py`、`openai_compat.py`、`extensions_routes.py` |
+| [backend/main.py](./backend/main.py) & [backend/routers/](./backend/routers/) | FastAPI 应用入口（生命周期 `lifespan`、中间件鉴权、状态容器与空闲看门狗），领域路由拆分为 `auth_settings.py`、`oauth_routes.py`、`runtime_routes.py`、`llm_routes.py`、`models_routes.py`、`tasks_workflows_routes.py`、`gallery_routes.py`、`manga_routes.py`、`openai_compat.py`、`extensions_routes.py` |
 | [backend/extensions.py](./backend/extensions.py) | `ExtensionManager` & `ExtensionContext`：声明式 JSON 清单热重载与 Python 插件加载、异常隔离回滚、自定义路由挂载及生命周期事件分发 |
 | [backend/civitai.py](./backend/civitai.py) | Civitai REST v1 搜索、任意链接/Version ID/AIR URN 解析、一键流式拉取至 Google Drive、`0600` Token 持久化与 `/api/loras` 目录增强 |
 | [backend/auth.py](./backend/auth.py) | `Auth`：scrypt 密码校验、30 天 Session Cookie、可吊销 `ds-...` API Key |
@@ -184,7 +189,8 @@
 | [backend/workflows.py](./backend/workflows.py) & [backend/workflow_engine/](./backend/workflow_engine/) | `WorkflowStore` 门面与子引擎：`schema.py`（`ui_schema` 推导与参数应用）、`registry.py`（动态加载器映射与 `WorkflowMutator`）、`ui_converter.py`、`regional.py`、`h3_video.py`、`seedvr2.py`、`node_adapters.py`、`builtins.py` |
 | [backend/creative_studio.py](./backend/creative_studio.py) & [backend/studio_engine/](./backend/studio_engine/) | 漫画 / 同人志 / AI 短剧工业化流水线引擎：动态蓝图与拼版版式注册表、0-CU 本地与 LLM 结构化拆镜、半色调网点滤镜与气泡嵌字、`ComicInfo.xml` 标准 `.cbz` 成册与条漫长图导出 |
 | [backend/tasks.py](./backend/tasks.py) | `Tasks`：持久化任务队列、双端口并发与重任务互斥调度、输入素材上传、ComfyUI 轮询与结果收集归档 |
-| [backend/gallery.py](./backend/gallery.py) | `Gallery`：图库归档、WebP 缩略图与高清预览生成、Drive 同步与项目迁移、256MB/512MB LRU 缓存修剪、`ffmpeg` 抽帧与视频拼接 |
+| [backend/gallery.py](./backend/gallery.py) | `Gallery`：图库归档、WebP 缩略图与高清预览生成、Drive 同步与项目迁移（联动同步 `manga_books.project`）、256MB/512MB LRU 缓存修剪、`ffmpeg` 抽帧与视频拼接 |
+| [backend/manga.py](./backend/manga.py) & [backend/routers/manga_routes.py](./backend/routers/manga_routes.py) | 漫画章节 / 同人志 / 条漫书架领域服务与 `/api/manga*` 路由：画廊与漫画页分离判定、同系列上下话关联、未成册项目与拼版散页智能发现、`ComicInfo.xml` 安全解析与 `.cbz` 导入导出 |
 | [colab/bootstrap.py](./colab/bootstrap.py) | 注入 Colab GPU 执行的启动脚本：克隆/更新 ComfyUI、安装内置及 `extra_custom_nodes` GitHub 白名单节点、链接 RIFE 权重并启动 ComfyUI |
 | [web/src/App.jsx](./web/src/App.jsx) | 应用壳层、登录态、导航（绘图/任务/模型/图库 + 机器/设置弹窗）、SSE 事件总线分发与草稿持久化 |
 | [web/src/pages/Draw.jsx](./web/src/pages/Draw.jsx) & [web/src/components/draw/](./web/src/components/draw/) | 绘图/视频/精修工作台编排壳层，搭配 `WorkflowCustomParamsPanel.jsx`（`ui_schema` 动态控件）、`H3VideoMatrixSection.jsx`、`RegionalComicSection.jsx`、`LoraMountPanel.jsx`、`MissingModelsNotice.jsx` 等组件 |
@@ -195,7 +201,8 @@
 | [web/src/demo/](./web/src/demo/) & [web/src/demoApi.js](./web/src/demoApi.js) | 可插拔离线 Demo 路由表分发器：`router.js`（`createDemoRouter` / `registerDemoRoute`）、`coreRoutes.js`、`galleryTaskRoutes.js`、`oauthRoutes.js`、`studioRoutes.js` |
 | [web/src/pages/Tasks.jsx](./web/src/pages/Tasks.jsx) | 任务列表、实时状态、任务详情快照、耗时/CU 拆解、取消与一键复用 |
 | [web/src/pages/Models.jsx](./web/src/pages/Models.jsx) | 模型检索、家族/状态筛选、GPU 同步/批量同步/取消/清缓存、工作流管理与编辑器 |
-| [web/src/pages/Gallery.jsx](./web/src/pages/Gallery.jsx) | 项目文件夹侧栏/筛选、分页图库、详情弹窗（缩略图→高清预览→全屏原图）、批量操作、导入与视频拼接弹窗 |
+| [web/src/pages/Gallery.jsx](./web/src/pages/Gallery.jsx) | 画廊（插画与视频）与漫画书架顶栏双视图切换、项目文件夹侧栏/筛选、分页图库、详情弹窗（缩略图→高清预览→全屏原图）、批量操作（含多选一键编入漫画刊物）、导入与视频拼接弹窗 |
+| [web/src/components/MangaBookshelf.jsx](./web/src/components/MangaBookshelf.jsx) & [web/src/components/MangaReader.jsx](./web/src/components/MangaReader.jsx) | 独立「漫画 · 章节与同人志」书架（刊物编排、页序调整、未成册发现、`.cbz` 导入导出）与全屏沉浸式漫画阅读器（右翻/左翻/双页跨页/条漫卷轴、真实布局缩放、进度记忆与上下话切换，配合 [web/src/mangaUtils.js](./web/src/mangaUtils.js) 与 [web/src/manga-reader.css](./web/src/manga-reader.css)） |
 | [web/src/pages/Machine.jsx](./web/src/pages/Machine.jsx) | GPU 选择与开机/关机/重启/重置控制、CU 配额与显存进度、未授权快捷跳转与运行时日志 |
 | [web/src/pages/Settings.jsx](./web/src/pages/Settings.jsx) | 主题切换、内嵌 Colab/Drive OAuth 授权面板、Civitai/HF Token 管理、Drive 根目录与自动瘦身、并发数、API Key 与交互式 `cURL` / `Python` API 调用示例生成器、密码修改 |
 | [web/src/components/OAuthPanel.jsx](./web/src/components/OAuthPanel.jsx) | Google Colab & Drive 极简一键授权向导面板（全局共享客户端、`127.0.0.1` 自动回环回调、流状态轮询、远程剪贴板绑定、Device Flow、`drive.file` 权限模式、JSON 导入与连通性测试） |
@@ -234,13 +241,14 @@
 | LLM Studio | `GET /api/llm/presets`、`GET /api/llm/runtime`、`GET /api/llm/runtime/gpus`、`GET /api/llm/runtime/logs`、`PATCH /api/llm/config`、`POST /api/llm/runtime/{start,stop,reset,restart}`、`GET /api/llm/deploy-script`、`ANY /api/llm/v1/*` |
 | 模型、Civitai 与工作流 | `GET /api/models`、`GET /api/loras`、`GET/POST /api/integrations/tokens`、`GET/POST /api/civitai/config`、`GET /api/civitai/search`、`POST /api/civitai/resolve`、`POST /api/civitai/pull`、`GET /api/models/catalog`、`GET /api/models/workflow-missing/{workflow_id}`、`GET/POST /api/models/downloads`、`POST /api/models/downloads/{job_id}/{cancel,retry}`、`DELETE /api/models/downloads/{job_id}`、`POST /api/models/scan`、`PATCH/DELETE /api/models/{model_id}`、`POST /api/models/{model_id}/sync`、`POST /api/models/sync-batch`、`POST /api/models/{model_id}/sync/cancel`、`DELETE /api/models/{model_id}/cache`、`GET/POST /api/workflows`、`POST /api/workflows/sync-defaults`、`GET/DELETE /api/workflows/{workflow_id}`、`GET /api/seedvr2/catalog`、`GET/POST /api/presets`、`DELETE /api/presets/{preset_id}` |
 | 任务与上传 | `GET/POST /api/tasks`、`GET /api/tasks/{task_id}`、`POST /api/tasks/{task_id}/cancel`、`POST /api/uploads`、`GET /api/uploads/{filename}` |
-| 图库与媒体 | `GET /api/gallery`、`GET/POST /api/gallery/projects`、`PATCH/DELETE /api/gallery/projects/{project_name}`、`POST /api/gallery/sync`、`POST /api/gallery/prune-local`、`POST /api/gallery/import`、`POST /api/gallery/batch`、`POST /api/gallery/concat`、`GET/PATCH/DELETE /api/gallery/{id}`、`GET /api/gallery/{id}/thumbnail`、`GET /api/gallery/{id}/preview`、`GET /api/gallery/{id}/download`、`GET /api/gallery/{id}/media`、`POST /api/gallery/{id}/extract-frame`、`POST /api/gallery/{id}/archive` |
+| 图库与媒体 | `GET /api/gallery`（支持 `exclude_manga`）、`GET/POST /api/gallery/projects`（含 `gallery_only` 分离统计）、`PATCH/DELETE /api/gallery/projects/{project_name}`、`POST /api/gallery/sync`、`POST /api/gallery/prune-local`、`POST /api/gallery/import`、`POST /api/gallery/batch`、`POST /api/gallery/concat`、`GET/PATCH/DELETE /api/gallery/{id}`、`GET /api/gallery/{id}/thumbnail`、`GET /api/gallery/{id}/preview`、`GET /api/gallery/{id}/download`、`GET /api/gallery/{id}/media`、`POST /api/gallery/{id}/extract-frame`、`POST /api/gallery/{id}/archive` |
+| 漫画与同人志书架 | `GET/POST /api/manga`、`POST /api/manga/import-cbz`、`GET/PATCH/DELETE /api/manga/{book_id}`、`GET /api/manga/{book_id}/cbz` |
 | OpenAI & ComfyUI | `GET /v1/models`、`GET /v1/models/{model_id}`、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`、`POST /v1/responses`、`POST /v1/responses/input_tokens`、`POST /v1/images/generations`、`POST /v1/images/edits`、`ANY /comfy/{path}`、`WS /comfy/ws` |
 | 创作工坊与插件扩展 | `GET /api/studio/blueprints`、`POST /api/studio/storyboard`、`POST /api/studio/stage-upload`、`POST /api/studio/compose-page`、`POST /api/studio/export-booklet`、`GET /api/extensions`、`POST /api/extensions/reload`、`ANY /api/ext/{plugin_id}/*` |
 
 ### 4.3 SQLite 存储结构（`data/studio.sqlite3`）
 
-- **`records(kind, id, payload)`**：核心 JSON 文档表，存放 `settings`、`keys`、`models`、`presets`、`projects`、`tasks`、`gallery`、`requests`。
+- **`records(kind, id, payload)`**：核心 JSON 文档表，存放 `settings`、`keys`、`models`、`presets`、`projects`、`tasks`、`gallery`、`manga_books`、`requests`。
 - **`gallery_index`**：由 `Database` 自动维护与回填的图库检索索引，剥离庞大的 `api_workflow` / `model_snapshot`，加速按 `project`、`media_type`、`favorite`、`model`、`lora`、`tag`、`date`、`q` 的分页查询。
 - **`tasks_index`**：任务检索与状态计数索引，支持快速分页与活动任务统计。
 - **工作流存储**：自定义与导入工作流以独立 `.json` 文件持久化在 `data/workflows/<id>.json`。

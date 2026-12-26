@@ -106,6 +106,20 @@ export async function demoUpload(file) {
 }
 
 export async function demoDownload(path, name) {
+  const cbzMatch = String(path).match(/^\/api\/manga\/([^/]+)\/cbz/);
+  if (cbzMatch) {
+    const book = (state.mangaBooks || []).find(b => b.id === decodeURIComponent(cbzMatch[1]));
+    return demoPostDownload(
+      '/api/studio/export-booklet',
+      {
+        title: book?.title || name || 'Demo Booklet',
+        author: book?.author || 'Drawing Studio Demo',
+        reading_direction: book?.reading_mode === 'rtl' ? 'rtl' : 'ltr',
+        item_ids: book?.page_ids || ['demo-page-1'],
+      },
+      name || `${book?.title || 'manga'}.cbz`,
+    );
+  }
   const m = String(path).match(/^\/api\/gallery\/([^/]+)\/download/);
   const item = m ? state.gallery.find(i => i.id === decodeURIComponent(m[1])) : null;
   const href = item?.media_url || item?.url || makeDemoArtworkSvg({ title: name || 'drawing-studio-demo' });
