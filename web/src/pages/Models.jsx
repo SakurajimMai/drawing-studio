@@ -1,11 +1,13 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   Search, Star, Download, Cloud, RefreshCw, ArrowUpRight, Pencil, Trash2,
-  HardDrive, Upload, X, CheckSquare, ChevronDown, ChevronUp, Sparkles, Check, RotateCcw,
+  HardDrive, Upload, X, CheckSquare, ChevronDown, ChevronUp, Sparkles, Check, RotateCcw, Compass,
 } from 'lucide-react';
 import { api, post, patch, remove, enc } from '../api';
 import { Button, IconButton, Field, NumberField, Cover, Empty, ErrorBox, Modal, Status, TaskStatus, TaskProgress, taskStage, words, formatSize, Fold } from '../ui';
 import { sortModelsReadyFirst } from '../taskData';
+import CivitaiPanel, { IntegrationsTokenBar, TriggerCopyChips } from '../components/CivitaiPanel';
+import { ALL_DRIVE_KINDS, getCivitaiModelUrl } from '../civitaiHelpers';
 
 const kinds = [
   ['all', '全部'],
@@ -40,21 +42,6 @@ const kindMap = {
   llm: 'llm',
   embeddings: 'other',
 };
-
-const ALL_DRIVE_KINDS = [
-  ['checkpoints', 'checkpoints (SD/Illustrious 底模)'],
-  ['diffusion_models', 'diffusion_models (MOSS/Anima/H3/Krea2)'],
-  ['loras', 'loras (风格/加速 LoRA)'],
-  ['text_encoders', 'text_encoders (Qwen/CLIP 文本编码器)'],
-  ['vae', 'vae (VAE 模型)'],
-  ['seedvr2', 'seedvr2 (SeedVR2 精修模型)'],
-  ['latent_upscale_models', 'latent_upscale_models (潜空间放大)'],
-  ['vfi_models', 'vfi_models (RIFE 视频补帧)'],
-  ['upscale_models', 'upscale_models (ESRGAN 放大)'],
-  ['controlnet', 'controlnet'],
-  ['embeddings', 'embeddings'],
-  ['llm', 'llm (GGUF / NInfer 大模型权重)'],
-];
 
 const kindOf = m => kindMap[m.kind] || m.kind || 'other';
 const isSyncingStage = stage => ['queued_sync', 'downloading', 'verifying', 'syncing'].includes(stage);
@@ -261,7 +248,11 @@ export default function Models({
           </select>
         </div>
 
-        <div className="row wrap" style={{ gap: '8px' }}>
+        <div className="row wrap models-top-actions" style={{ gap: '8px' }}>
+          <Button className="civitai-launch-btn" onClick={() => setDownloadModalOpts({ tab: 'civitai' })}>
+            <Compass size={15} />
+            Civitai LoRA 中心
+          </Button>
           <a
             href={settings.drive_folder_url || undefined}
             target="_blank"
@@ -287,6 +278,8 @@ export default function Models({
           </Button>
         </div>
       </div>
+
+      <IntegrationsTokenBar setNotice={setNotice} compact />
 
       {pendingAutoGen && (
         <div className="autogen-banner row between wrap" role="status" style={{ gap: '8px' }}>
@@ -480,6 +473,8 @@ export default function Models({
             const mKind = kindOf(m);
             const isLlm = mKind === 'llm';
             const selectable = ['checkpoint', 'diffusion_models', 'lora', 'vae', 'upscale_models'].includes(mKind);
+            const civitaiUrl = getCivitaiModelUrl(m);
+            const triggerList = words(m.trigger_words);
 
             return (
               <article className="model-row" key={m.id}>
@@ -492,10 +487,27 @@ export default function Models({
                     style={{ alignSelf: 'center' }}
                   />
                 )}
-                <Cover src={m.cover} name={m.name} />
+                <Cover src={m.cover || m.preview_url} name={m.name} />
                 <div className="model-info">
-                  <div className="row between" style={{ gap: '8px' }}>
-                    <h3>{m.name}</h3>
+                  <div className="row between wrap" style={{ gap: '8px' }}>
+                    <div className="row wrap" style={{ gap: '6px', alignItems: 'center', minWidth: 0 }}>
+                      <h3>{m.name}</h3>
+                      {civitaiUrl && (
+                        <a
+                          href={civitaiUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="civitai-source-badge"
+                          title="在 Civitai 查看来源页面"
+                        >
+                          <span>Civitai{m.civitai_model_id ? ` #${m.civitai_model_id}` : ''}</span>
+                          <ArrowUpRight size={11} />
+                        </a>
+                      )}
+                      {mKind === 'lora' && m.recommended_weight != null && (
+                        <span className="pill tone-info">推荐 {m.recommended_weight}</span>
+                      )}
+                    </div>
                     {isLlm ? <span className="pill tone-ok">LLM 缓存</span> : <TaskStatus task={m} model />}
                   </div>
                   <p>
@@ -503,6 +515,7 @@ export default function Models({
                   </p>
                   <TaskProgress task={m} model />
                   {m.error && <p className="error-text">{m.error}</p>}
+                  <TriggerCopyChips triggers={triggerList} setNotice={setNotice} style={{ marginTop: '6px' }} />
                   <div className="model-tags">
                     {words(m.tags).map(t => <span key={t}>{t}</span>)}
                   </div>
@@ -611,6 +624,7 @@ export default function Models({
         <ModelDownloadModal
           initialOpts={downloadModalOpts}
           workflows={workflows}
+          setNotice={setNotice}
           onClose={() => setDownloadModalOpts(null)}
           onStarted={async msg => {
             await refresh(['model_downloads', 'models']);
@@ -645,7 +659,7 @@ export default function Models({
   );
 }
 
-function ModelDownloadModal({ initialOpts, workflows, onClose, onStarted }) {
+function ModelDownloadModal({ initialOpts, workflows, setNotice, onClose, onStarted }) {
   const [tab, setTab] = useState(initialOpts?.tab || 'catalog');
   const [catFilter, setCatFilter] = useState(initialOpts?.category || 'all');
   const [search, setSearch] = useState(initialOpts?.search || '');
@@ -731,13 +745,34 @@ function ModelDownloadModal({ initialOpts, workflows, onClose, onStarted }) {
   }, [catalog, catFilter, search]);
 
   return (
-    <Modal title="下载模型直达 Google Drive（生图 / 视频 / LLM）" wide onClose={onClose}>
+    <Modal title="下载模型直达 Google Drive（生图 / 视频 / Civitai / LLM）" wide className="download-center-modal" onClose={onClose}>
       <div className="stack">
-        <div className="tabs">
+        <div className="tabs scroll">
+          <button type="button" className={tab === 'civitai' ? 'active' : ''} onClick={() => setTab('civitai')}>
+            Civitai LoRA 中心
+          </button>
           <button type="button" className={tab === 'catalog' ? 'active' : ''} onClick={() => setTab('catalog')}>官方套装与目录</button>
           <button type="button" className={tab === 'workflow' ? 'active' : ''} onClick={() => setTab('workflow')}>按工作流补齐</button>
           <button type="button" className={tab === 'custom' ? 'active' : ''} onClick={() => setTab('custom')}>自定义 HF / Civitai / URL</button>
         </div>
+
+        {tab === 'civitai' && (
+          <CivitaiPanel
+            mode={mode}
+            alsoCacheGpu={alsoCacheGpu}
+            civitaiTokenOverride={civitaiToken}
+            initialSubTab={initialOpts?.civitaiSubTab || 'search'}
+            initialQuery={initialOpts?.search || ''}
+            initialInput={initialOpts?.input || ''}
+            setNotice={setNotice}
+            onConfigChange={cfg => {
+              if (typeof cfg?.use_hf_mirror === 'boolean') setUseHfMirror(cfg.use_hf_mirror);
+            }}
+            onPulled={async msg => {
+              await onStarted?.(msg);
+            }}
+          />
+        )}
 
         {tab === 'catalog' && (
           <div className="stack">

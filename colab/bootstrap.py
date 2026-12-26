@@ -1,15 +1,19 @@
 """Executed inside the Colab Jupyter kernel. Complete ComfyUI, loopback only."""
 import json
 import os
+from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 COMFY = Path('/content/DrawingStudio/ComfyUI')
 STATE = COMFY.parent / 'process.json'
 WORKER_PORTS = (8188, 8189)
+
+GITHUB_REPO_RE = re.compile(r'^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$')
+GIT_REF_RE = re.compile(r'^[A-Za-z0-9._/-]{1,64}$')
 
 
 def _run(argv, cwd=None):
@@ -44,7 +48,8 @@ def _gpu_vram_gb():
     try:
         out = subprocess.check_output(
             ['nvidia-smi', '--query-gpu=memory.total', '--format=csv,noheader,nounits'],
-            text=True, timeout=5,
+            text=True,
+            timeout=5,
         )
         return int(float(out.strip().splitlines()[0].strip())) / 1024.0
     except Exception:
@@ -155,28 +160,87 @@ def ensure_extra_workers(count=2, cpu=False):
     return [p for p in ports if _port_healthy(p, timeout=2)]
 
 
+def validate_git_ref(ref_value, *, label='ref') -> str:
+    """Validate git branch/tag/commit against `^[A-Za-z0-9._/-]{1,64}$` without option/path injection."""
+    if not isinstance(ref_value, str):
+        raise ValueError(f'{label} 须为字符串')
+    cleaned = ref_value.strip()
+    if not cleaned or cleaned.startswith('-') or '..' in cleaned or not GIT_REF_RE.fullmatch(cleaned):
+        raise ValueError(f'{label} 格式无效（仅允许字母、数字及 ._/-，最长 64 字符）')
+    return cleaned
+
+
+def validate_custom_node_spec(node) -> dict:
+    """Strictly validate a ComfyUI custom node repository URL and optional pinned commit/tag."""
+    if isinstance(node, str):
+        raw_url = node
+        raw_ref = None
+    elif isinstance(node, dict):
+        raw_url = node.get('url', '')
+        raw_ref = (
+            node.get('ref')
+            if node.get('ref') is not None
+            else (node.get('commit') if node.get('commit') is not None else node.get('tag'))
+        )
+    else:
+        raise ValueError('自定义节点配置须为 URL 字符串或包含 url 的对象')
+
+    if not isinstance(raw_url, str) or not GITHUB_REPO_RE.fullmatch(raw_url):
+        raise ValueError('自定义节点必须为明确配置的GitHub HTTPS仓库')
+    parts = raw_url.rstrip('/').split('/')
+    owner, repo_tail = parts[-2], parts[-1]
+    name = repo_tail.removesuffix('.git')
+    if owner in ('.', '..') or repo_tail in ('.', '..') or not name or name in ('.', '..'):
+        raise ValueError('自定义节点必须为明确配置的GitHub HTTPS仓库')
+
+    validated = {'url': raw_url, 'name': name}
+    if raw_ref not in (None, ''):
+        validated['ref'] = validate_git_ref(raw_ref, label='自定义节点 ref')
+    return validated
+
+
+def collect_custom_nodes(config: dict | None) -> list[dict]:
+    """Validate and merge `custom_nodes` + `extra_custom_nodes` in declaration order."""
+    cfg = config or {}
+    merged: list[dict] = []
+    by_name: dict[str, int] = {}
+    for field_name in ('custom_nodes', 'extra_custom_nodes'):
+        raw_list = cfg.get(field_name)
+        if raw_list in (None, [], ()):
+            continue
+        if not isinstance(raw_list, (list, tuple)):
+            raise ValueError(f'{field_name} 须为数组')
+        for item in raw_list:
+            spec = validate_custom_node_spec(item)
+            if spec['name'] in by_name:
+                merged[by_name[spec['name']]] = spec
+            else:
+                by_name[spec['name']] = len(merged)
+                merged.append(spec)
+    return merged
+
+
 def bootstrap(config=None):
     config = config or {}
+    comfy_ref = validate_git_ref(str(config.get('comfy_ref') or 'master'), label='comfy_ref')
+    approved_nodes = collect_custom_nodes(config)
+
     COMFY.parent.mkdir(parents=True, exist_ok=True)
     if not (COMFY / '.git').exists():
         _run(['git', 'clone', 'https://github.com/comfyanonymous/ComfyUI.git', str(COMFY)])
-    _run(['git', 'fetch', '--depth', '1', 'origin', str(config.get('comfy_ref') or 'master')], COMFY)
+    _run(['git', 'fetch', '--depth', '1', 'origin', comfy_ref], COMFY)
     _run(['git', 'checkout', '--detach', 'FETCH_HEAD'], COMFY)
     _run([sys.executable, '-m', 'pip', 'install', '-r', str(COMFY / 'requirements.txt'), 'websocket-client'], COMFY)
-    # Only repositories explicitly configured by the owner are installed/executed.
-    for node in config.get('custom_nodes') or []:
-        import re
-        if isinstance(node, str):
-            node = {'url': node}
-        url = node.get('url', '')
-        if not re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?', url):
-            raise ValueError('自定义节点必须为明确配置的GitHub HTTPS仓库')
-        name = url.rstrip('/').split('/')[-1].removesuffix('.git')
+
+    # Only repositories explicitly configured/approved by the owner are installed/executed.
+    for node in approved_nodes:
+        url = node['url']
+        name = node['name']
         dest = COMFY / 'custom_nodes' / name
         if not dest.exists():
             _run(['git', 'clone', '--depth', '1', url, str(dest)])
         if node.get('ref'):
-            _run(['git', 'fetch', '--depth', '1', 'origin', str(node['ref'])], dest)
+            _run(['git', 'fetch', '--depth', '1', 'origin', node['ref']], dest)
             _run(['git', 'checkout', '--detach', 'FETCH_HEAD'], dest)
         req = dest / 'requirements.txt'
         if not req.exists() and (dest / 'requirements-no-cupy.txt').exists():
@@ -194,7 +258,11 @@ def bootstrap(config=None):
                         link = vfi_ckpts / weight.name
                         if not link.exists():
                             link.symlink_to(weight)
-    for folder in ('checkpoints', 'loras', 'vae', 'embeddings', 'controlnet', 'upscale_models', 'diffusion_models', 'text_encoders', 'clip', 'clip_vision', 'latent_upscale_models', 'vfi_models'):
+
+    for folder in (
+        'checkpoints', 'loras', 'vae', 'embeddings', 'controlnet', 'upscale_models',
+        'diffusion_models', 'text_encoders', 'clip', 'clip_vision', 'latent_upscale_models', 'vfi_models',
+    ):
         (COMFY / 'models' / folder).mkdir(parents=True, exist_ok=True)
     _stop()
     _start(bool(config.get('cpu')), workers=config.get('comfy_workers'))

@@ -1,0 +1,181 @@
+{
+  "id": "doujin-char-turnaround",
+  "name": "同人志角色三视图设定表 · 正侧背三视 + 表情差分精修",
+  "mode": "custom",
+  "workflow": {
+    "1": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "wai_illustrious_sdxl_v17.safetensors"
+      },
+      "_meta": {
+        "title": "Illustrious • WAI v17"
+      }
+    },
+    "2": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "character reference sheet, multiple views, full body turnaround, front view, side view, back view, three head close-up expression insets on right side (gentle smile, serious gaze, flustered blush), consistent outfit and accessories, clean neutral light grey studio background, flat model sheet lighting, crisp anime lineart, masterpiece, best quality",
+        "clip": [
+          "1",
+          1
+        ]
+      },
+      "_meta": {
+        "title": "角色三视图与表情差分正向提示词"
+      }
+    },
+    "3": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "complex background, scenery, dramatic shadows, perspective distortion, inconsistent outfit, cropped legs, worst quality, low quality, bad anatomy, extra limbs, extra fingers, fused hands, watermark",
+        "clip": [
+          "1",
+          1
+        ]
+      },
+      "_meta": {
+        "title": "防背景干扰与透视变形负向提示词"
+      }
+    },
+    "4": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "width": 1344,
+        "height": 896,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "宽幅设定卡画布 (1344×896)"
+      }
+    },
+    "5": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 42,
+        "steps": 28,
+        "cfg": 5.4,
+        "sampler_name": "euler_ancestral",
+        "scheduler": "normal",
+        "denoise": 1.0,
+        "model": [
+          "1",
+          0
+        ],
+        "positive": [
+          "2",
+          0
+        ],
+        "negative": [
+          "3",
+          0
+        ],
+        "latent_image": [
+          "4",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "一阶三视图结构采样"
+      }
+    },
+    "6": {
+      "class_type": "LatentUpscaleBy",
+      "inputs": {
+        "samples": [
+          "5",
+          0
+        ],
+        "upscale_method": "bislerp",
+        "scale_by": 1.35
+      },
+      "_meta": {
+        "title": "Latent 1.35× 放大 (→ 1816×1208)"
+      }
+    },
+    "7": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 42,
+        "steps": 14,
+        "cfg": 5.0,
+        "sampler_name": "euler_ancestral",
+        "scheduler": "normal",
+        "denoise": 0.34,
+        "model": [
+          "1",
+          0
+        ],
+        "positive": [
+          "2",
+          0
+        ],
+        "negative": [
+          "3",
+          0
+        ],
+        "latent_image": [
+          "6",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "二阶服饰纹样与表情特写精修"
+      }
+    },
+    "8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "7",
+          0
+        ],
+        "vae": [
+          "1",
+          2
+        ]
+      },
+      "_meta": {
+        "title": "VAE 解码"
+      }
+    },
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "Studio/Doujin_CharSheet",
+        "images": [
+          "8",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "保存角色设定表"
+      }
+    }
+  },
+  "mapping": {
+    "prompt": "2.text",
+    "negative_prompt": "3.text",
+    "seed": [
+      "5.seed",
+      "7.seed"
+    ],
+    "steps": "5.steps",
+    "cfg": "5.cfg",
+    "sampler": [
+      "5.sampler_name",
+      "7.sampler_name"
+    ],
+    "scheduler": [
+      "5.scheduler",
+      "7.scheduler"
+    ],
+    "denoise": "7.denoise",
+    "width": "4.width",
+    "height": "4.height",
+    "batch_size": "4.batch_size"
+  },
+  "import_notes": "同人志与 AI 短剧前置定妆资产工作流：采用 1344×896 横幅设定表构图 + 1.35× 二阶 Latent 精修，一次生成正/侧/背全身三视图与面部表情差分，既可作为同人志设定附录页，也可裁切作为 MiniMax H3 Ref2V 的多角度角色一致性参考图。",
+  "builtin": false,
+  "version": 1
+}

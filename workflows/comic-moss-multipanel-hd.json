@@ -1,0 +1,232 @@
+{
+  "id": "comic-moss-multipanel-hd",
+  "name": "MOSS SFT 多格漫画直出 + SeedVR2 嵌字高清精修",
+  "mode": "api",
+  "workflow": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "moss_image_sft_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "MOSS SFT UNET (INT8)"
+      }
+    },
+    "2": {
+      "class_type": "ModelSamplingAuraFlow",
+      "inputs": {
+        "shift": 3.5,
+        "sampling": "flow",
+        "model": [
+          "1",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "MOSS SFT 流调度 (Shift 3.5)"
+      }
+    },
+    "3": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3.5_9b_int8_convrot.safetensors",
+        "type": "moss_image",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "MOSS Qwen 3.5 9B CLIP"
+      }
+    },
+    "4": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "flux2-vae.safetensors"
+      },
+      "_meta": {
+        "title": "Flux2 / MOSS VAE"
+      }
+    },
+    "5": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "Structured multi-panel comic page with crisp black panel borders, clean white gutters, expressive anime character acting, dynamic camera angles, and clean speech bubble composition, masterpiece",
+        "clip": [
+          "3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "正向提示词 / MOSS JSON 坐标排版"
+      }
+    },
+    "6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "lowres, blurry, bad anatomy, extra fingers, mutated hands, missing limbs, watermark",
+        "clip": [
+          "3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "负向提示词（已移除 text 冲突词以支持直出对白）"
+      }
+    },
+    "7": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {
+        "width": 896,
+        "height": 1344,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "漫画整页 Latent (896×1344)"
+      }
+    },
+    "8": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 999,
+        "steps": 28,
+        "cfg": 3.5,
+        "sampler_name": "er_sde",
+        "scheduler": "simple",
+        "denoise": 1.0,
+        "model": [
+          "2",
+          0
+        ],
+        "positive": [
+          "5",
+          0
+        ],
+        "negative": [
+          "6",
+          0
+        ],
+        "latent_image": [
+          "7",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "MOSS SFT 漫画构图采样"
+      }
+    },
+    "9": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "8",
+          0
+        ],
+        "vae": [
+          "4",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE 解码"
+      }
+    },
+    "10": {
+      "class_type": "SeedVR2LoadDiTModel",
+      "inputs": {
+        "model": "seedvr2_ema_3b_fp8_e4m3fn.safetensors",
+        "device": "cuda:0",
+        "blocks_to_swap": 16,
+        "swap_io_components": true,
+        "offload_device": "cpu",
+        "cache_model": false,
+        "attention_mode": "sdpa"
+      },
+      "_meta": {
+        "title": "SeedVR2 3B FP8 精修"
+      }
+    },
+    "11": {
+      "class_type": "SeedVR2LoadVAEModel",
+      "inputs": {
+        "model": "ema_vae_fp16.safetensors",
+        "device": "cuda:0",
+        "encode_tiled": true,
+        "encode_tile_size": 1024,
+        "encode_tile_overlap": 128,
+        "decode_tiled": true,
+        "decode_tile_size": 1024,
+        "decode_tile_overlap": 128,
+        "tile_debug": "false",
+        "offload_device": "none",
+        "cache_model": false
+      },
+      "_meta": {
+        "title": "SeedVR2 VAE"
+      }
+    },
+    "12": {
+      "class_type": "SeedVR2VideoUpscaler",
+      "inputs": {
+        "seed": 999,
+        "resolution": 1600,
+        "max_resolution": 0,
+        "batch_size": 1,
+        "uniform_batch_size": false,
+        "color_correction": "wavelet",
+        "temporal_overlap": 0,
+        "prepend_frames": 0,
+        "input_noise_scale": 0.03,
+        "latent_noise_scale": 0.0,
+        "offload_device": "cpu",
+        "enable_debug": false,
+        "image": [
+          "9",
+          0
+        ],
+        "dit": [
+          "10",
+          0
+        ],
+        "vae": [
+          "11",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "SeedVR2 小格人脸与气泡笔画锐化 (1600px)"
+      }
+    },
+    "13": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "Studio/MOSS_Comic_HD",
+        "images": [
+          "12",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "保存高清多格漫画"
+      }
+    }
+  },
+  "mapping": {
+    "prompt": "5.text",
+    "negative_prompt": "6.text",
+    "seed": [
+      "8.seed",
+      "12.seed"
+    ],
+    "steps": "8.steps",
+    "cfg": "8.cfg",
+    "sampler": "8.sampler_name",
+    "scheduler": "8.scheduler",
+    "shift": "2.shift",
+    "width": "7.width",
+    "height": "7.height",
+    "batch_size": "7.batch_size"
+  },
+  "import_notes": "MOSS Image SFT 多格漫画直出 + SeedVR2 1600px 高清嵌字精修：默认移除负向提示词中的 text/speech bubbles 拦截项，专为「MOSS 坐标排版器」的四格、日漫右起五格、条漫长卷与破框拟声词直出优化，由 SeedVR2 Wavelet 二次修复小分格内人眼与中英文字体笔画。",
+  "builtin": false,
+  "version": 1
+}

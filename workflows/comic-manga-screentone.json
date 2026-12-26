@@ -1,0 +1,196 @@
+{
+  "id": "comic-manga-screentone",
+  "name": "黑白日漫网点专精 · Illustrious 墨线网点 + SeedVR2 锐化",
+  "mode": "custom",
+  "workflow": {
+    "1": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "wai_illustrious_sdxl_v17.safetensors"
+      },
+      "_meta": {
+        "title": "Illustrious • WAI v17"
+      }
+    },
+    "2": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "monochrome, greyscale, japanese manga page, traditional screentone halftone dots, crisp g-pen ink lineart, dramatic speed lines, high contrast black ink shadows, dynamic manga panel framing, expressive anime character, masterpiece, best quality",
+        "clip": [
+          "1",
+          1
+        ]
+      },
+      "_meta": {
+        "title": "黑白日漫网点正向提示词"
+      }
+    },
+    "3": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "color, colorful, polychrome, pastel, watercolor, 3d render, photorealistic, muddy grey, blurry lineart, bad anatomy, extra fingers, fused hands, jpeg artifacts, watermark, logo",
+        "clip": [
+          "1",
+          1
+        ]
+      },
+      "_meta": {
+        "title": "锁纯黑白防杂色负向提示词"
+      }
+    },
+    "4": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "width": 896,
+        "height": 1280,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "B5 漫画比例 (896×1280)"
+      }
+    },
+    "5": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 42,
+        "steps": 28,
+        "cfg": 5.0,
+        "sampler_name": "dpmpp_2m",
+        "scheduler": "karras",
+        "denoise": 1.0,
+        "model": [
+          "1",
+          0
+        ],
+        "positive": [
+          "2",
+          0
+        ],
+        "negative": [
+          "3",
+          0
+        ],
+        "latent_image": [
+          "4",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "高对比线稿采样 (dpmpp_2m / karras)"
+      }
+    },
+    "6": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "5",
+          0
+        ],
+        "vae": [
+          "1",
+          2
+        ]
+      },
+      "_meta": {
+        "title": "VAE 解码"
+      }
+    },
+    "7": {
+      "class_type": "SeedVR2LoadDiTModel",
+      "inputs": {
+        "model": "seedvr2_ema_3b_fp8_e4m3fn.safetensors",
+        "device": "cuda:0",
+        "blocks_to_swap": 16,
+        "swap_io_components": true,
+        "offload_device": "cpu",
+        "cache_model": false,
+        "attention_mode": "sdpa"
+      },
+      "_meta": {
+        "title": "SeedVR2 3B FP8 线稿增强"
+      }
+    },
+    "8": {
+      "class_type": "SeedVR2LoadVAEModel",
+      "inputs": {
+        "model": "ema_vae_fp16.safetensors",
+        "device": "cuda:0",
+        "encode_tiled": true,
+        "encode_tile_size": 1024,
+        "encode_tile_overlap": 128,
+        "decode_tiled": true,
+        "decode_tile_size": 1024,
+        "decode_tile_overlap": 128,
+        "tile_debug": "false",
+        "offload_device": "none",
+        "cache_model": false
+      },
+      "_meta": {
+        "title": "SeedVR2 VAE"
+      }
+    },
+    "9": {
+      "class_type": "SeedVR2VideoUpscaler",
+      "inputs": {
+        "seed": 42,
+        "resolution": 1600,
+        "max_resolution": 0,
+        "batch_size": 1,
+        "uniform_batch_size": false,
+        "color_correction": "wavelet",
+        "temporal_overlap": 0,
+        "prepend_frames": 0,
+        "input_noise_scale": 0.02,
+        "latent_noise_scale": 0.0,
+        "offload_device": "cpu",
+        "enable_debug": false,
+        "image": [
+          "6",
+          0
+        ],
+        "dit": [
+          "7",
+          0
+        ],
+        "vae": [
+          "8",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "SeedVR2 小波锁色墨线锐化 (1600px)"
+      }
+    },
+    "10": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "Studio/Manga_Screentone",
+        "images": [
+          "9",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "保存黑白网点漫画页"
+      }
+    }
+  },
+  "mapping": {
+    "prompt": "2.text",
+    "negative_prompt": "3.text",
+    "seed": [
+      "5.seed",
+      "9.seed"
+    ],
+    "steps": "5.steps",
+    "cfg": "5.cfg",
+    "sampler": "5.sampler_name",
+    "scheduler": "5.scheduler",
+    "width": "4.width",
+    "height": "4.height",
+    "batch_size": "4.batch_size"
+  },
+  "import_notes": "传统黑白日漫与同人志本篇内页专精工作流：默认 B5 刊物比例（896×1280），采用 dpmpp_2m / karras 强化 G 笔墨线对比与灰度层次，串联 SeedVR2 Wavelet 色彩校正精修至短边 1600px，保持黑白灰纯粹不泛偏色；出图后可送入「创作工坊 → 拼版与气泡嵌字」叠加真·半色调网点纸与台词气泡。",
+  "builtin": false,
+  "version": 1
+}

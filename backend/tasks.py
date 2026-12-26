@@ -245,6 +245,23 @@ class Tasks:
         models = self.db.list("models")
         reference = p.get("model") or p.get("checkpoint")
         selected = next((m for m in models if reference in (m.get("id"), m.get("name"), m.get("filename"), m.get("comfy_name"))), None) if reference else None
+        if (
+            selected is None
+            and isinstance(reference, str)
+            and not p.get("workflow_id")
+            and not p.get("workflow")
+            and "." not in reference
+            and "/" not in reference
+            and "\\" not in reference
+        ):
+            try:
+                wf_candidate = self.workflows.get(reference) if self.workflows else None
+            except Exception:
+                wf_candidate = None
+            if isinstance(wf_candidate, dict) and not wf_candidate.get("builtin") and wf_candidate.get("workflow"):
+                p["workflow_id"] = reference
+                if "model" not in (wf_candidate.get("mapping") or {}):
+                    p.pop("model", None)
         config = self.db.get("settings", "main") or {}
         defaults = copy.deepcopy(config.get("generation_defaults", {}))
         defaults.update((selected or {}).get("defaults", {}))
@@ -290,6 +307,8 @@ class Tasks:
             raise WorkflowError(str(exc)) from exc
         defaults["project"] = project_name
         defaults.pop("album", None)
+        from .civitai import normalize_generation_loras_and_prompt
+        normalize_generation_loras_and_prompt(defaults, models=models)
         built = self.workflows.build(defaults, models=models)
         # JSON round-trip guarantees DB-safe snapshot and isolates caller mutation.
         snapshot = json.loads(json.dumps(built["params"]))

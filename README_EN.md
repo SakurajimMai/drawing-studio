@@ -4,24 +4,24 @@
 
 # Drawing Studio
 
-**ComfyUI Image & Video Studio · Private LLM Hosting (Qwen4 NInfer / Essay Humanizer v2.0) · Persistent Google Drive Storage · Dual-Port Independent GPU Scheduling**
+**ComfyUI Image & Video Studio · 4-Stage Comic / Doujinshi / Short Drama Creative Studio · Civitai LoRA Direct-to-Drive Hub · Private LLM Hosting (Qwen4 NInfer / Essay Humanizer v2.0) · 1-Click OAuth · Zero-Code Plugin Extensibility**
 
 [简体中文](./README.md) · **English**
 
-[![Releases](https://img.shields.io/github/v/release/TizenryA/drawing-studio-release?style=flat-square&color=6366f1&label=Release)](https://github.com/TizenryA/drawing-studio-release/releases)
+[![Repository](https://img.shields.io/badge/GitHub-SakurajimMai%2Fdrawing--studio-6366f1?style=flat-square&logo=github)](https://github.com/SakurajimMai/drawing-studio)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](./LICENSE)
-[![Live Preview](https://img.shields.io/badge/Demo-Interactive_Web_Preview-0ea5e9.svg?style=flat-square)](https://tizenrya.github.io/drawing-studio-release/)
+[![Workflows](https://img.shields.io/badge/Workflows-45_Built--in_(37_JSON_%2B_8_Native)-0ea5e9.svg?style=flat-square)](#advanced-reference)
 [![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#quick-start)
 
-[Architecture & Philosophy](#design-philosophy) · [6 Workbenches](#6-workbenches) · [UI Gallery](#ui-gallery) · [Quick Start](#quick-start) · [GPU Benchmarks](#gpu-performance--cu-reference) · [API & CLI](#api--cli-examples)
+[Architecture & Philosophy](#design-philosophy) · [6 Workbenches](#6-workbenches) · [Creative Studio](#creative-studio-comic--doujinshi--ai-short-drama) · [UI Gallery](#ui-gallery) · [Quick Start](#quick-start) · [API & CLI](#api--cli-examples) · [Extensibility](#modular-architecture--plugin-extensibility)
 
 <br />
 
-<a href="https://tizenrya.github.io/drawing-studio-release/">
+<a href="https://github.com/SakurajimMai/drawing-studio">
   <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio Draw Workbench (Dark Desktop)" width="100%" />
 </a>
 
-> **[Try the Live Interactive Frontend Demo (GitHub Pages)](https://tizenrya.github.io/drawing-studio-release/)** — 100% browser-simulated, **zero compute cost**. Explore all **6 workbenches**, **39 bundled workflows**, the **MOSS Visual Layout Editor**, **Drive Model Downloader**, and **LLM Studio**.
+> **Built-in Interactive Frontend Demo Mode** (`npm run build:demo`) — 100% browser-simulated, **zero compute cost**. Explore all **6 workbenches**, **45 built-in workflows**, the **4-Stage Creative Studio**, **Civitai Direct-to-Drive Hub**, **1-Click OAuth Wizard**, and **LLM Studio**.
 
 </div>
 
@@ -33,10 +33,10 @@
 
 | Principle | How It Works |
 | :--- | :--- |
-| **Decoupled Compute, Storage & Control** | Lightweight FastAPI + SQLite WAL + React/Vite control plane stays usable even when GPUs are off — manage galleries, craft prompts, or stage downloads at **0 CU** cost. Colab and Drive support **two completely separate Google accounts**. |
-| **Full Native ComfyUI + Dual Inference Engines** | Structured forms abstract common controls (supporting both ComfyUI API Format and LiteGraph JSON), with protected `/comfy/` access anytime. Integrated **LLM Studio** runs `NInfer` and `llama.cpp` on isolated Colab instances. |
-| **End-to-End Creative Pipeline** | Multi-prompt Markdown parsing → MOSS JSON spatial layout → Inpaint Brush / SeedVR2 enhancement → MiniMax H3 keyframe & continuation video + RIFE interpolation → Google Drive project archival. |
-| **Minimal Single-Tenant Deployment** | Zero PostgreSQL/Redis dependencies — one `studio.sqlite3` file drives queues, gallery indexes, and dual-port workers. Web UI and OpenAI-compatible `/v1/*` APIs share one unified ledger and queue. |
+| **Decoupled Compute, Storage & Control** | Lightweight FastAPI + SQLite WAL + React/Vite control plane stays usable even when GPUs are off — manage galleries, pull Civitai LoRAs, or storyboard & typeset comics at **0 CU** cost. Colab and Drive support **separate Google accounts via 1-click link login**. |
+| **Full Native ComfyUI + Dual Inference Engines** | Structured forms and dynamic `ui_schema` parameter panels abstract controls (supporting both ComfyUI API Format and LiteGraph JSON), with protected `/comfy/` access anytime. Integrated **LLM Studio** runs `NInfer` and `llama.cpp` on isolated Colab instances. |
+| **End-to-End Comic & Drama Pipeline** | Character turnaround bible → 0-CU local / LLM storyboard breakdown → Regional attention anti-bleed & MOSS spatial multi-panel generation → Halftone screentone + speech-bubble typesetting to `.cbz` / MiniMax H3 vertical drama splicing → Google Drive archival. |
+| **Modular & Zero-Invasion Extensibility** | Single `studio.sqlite3` database shared across Web UI and OpenAI-compatible `/v1/*` APIs; domain-decoupled packages with hot-reloadable `data/extensions/*.json` manifests and `data/plugins/*.py` sandboxed plugins. |
 
 ---
 
@@ -44,12 +44,27 @@
 
 | Workbench | Highlights |
 | :--- | :--- |
-| **🎨 Draw** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious, MiniMax H3 dual-route video (`keyframes` & `continue`), SeedVR2 image/video refinement, interactive MOSS visual coordinate composer, Markdown batch prompt parser, mask painting, and independent multi-LoRA slots. |
-| **⏳ Tasks** | Immutable graph snapshots at submission, server-paginated history, `.part` resumable sync progress on failed/canceled transfers, per-stage timing breakdown, and live SSE updates. |
-| **📦 Models** | Scans 14 Drive model categories and includes **One-Click Model Downloader to Google Drive** (HuggingFace / `hf-mirror` / Civitai / direct URLs) via bounded `8 MiB` server streaming (`0 CU`) or high-speed Colab relay. |
-| **🖼️ Gallery** | 3-tier progressive media pipeline (`512×768` thumbnails → `1600px` WebP previews in 512 MB LRU → lossless originals in 256 MB LRU + HTTP `206` video streaming), Drive project folders, parameter reuse, and batch ZIP export. |
-| **🖥️ Machine & Quota** | Hot-swappable multi-account Colab OAuth slots, anti-downgrade GPU queue hunting, `High-RAM` toggle, dual ComfyUI ports (`8188/8189`), and live CU consumption tracking. |
+| **🎨 Draw & Creative Studio** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious, MiniMax H3 dual-route video (`keyframes` & `continue`), SeedVR2 refinement; integrated **4-Stage Creative Studio**, MOSS visual coordinate composer, Markdown batch parser, mask painting, 1-tap LoRA trigger-word pills, and dynamic `ui_schema` custom parameter forms. |
+| **⏳ Tasks** | Immutable graph snapshots at submission, server-paginated history, `.part` resumable sync progress on failed/canceled transfers, per-stage timing breakdown, collapsible global floating progress pill, and live SSE updates. |
+| **📦 Models & Civitai Hub** | Scans 14 Drive model categories; built-in **Civitai LoRA search, arbitrary URL / Version ID / AIR (`urn:air:...`) resolver & 1-click pull to Google Drive** (`0600` token persistence), plus HuggingFace / `hf-mirror` / URL `8 MiB` bounded zero-disk streaming. |
+| **🖼️ Gallery** | 3-tier progressive media pipeline (`512×768` thumbnails → `1600px` WebP previews in 512 MB LRU → lossless originals in 256 MB LRU + HTTP `206` video streaming), Drive project folders, parameter reuse, frame extraction, multi-clip video concat, and batch ZIP export. |
+| **🖥️ Machine & Quota** | Hot-swappable multi-account Colab OAuth slots, anti-downgrade GPU queue hunting, `High-RAM` toggle, dual ComfyUI ports (`8188/8189`), and split image/LLM CU consumption tracking. |
 | **🧠 LLM Studio** | Dual-engine runner for `NInfer` (`Qwen4-35B-A3B` L4 256K / G4 512K) & `llama.cpp` (`Essay Humanizer v2.0` 4B/9B / `Qwen3.8` GGUF), exposing OpenAI Chat / Completions / Embeddings / Responses APIs with Keep-Alive WS pooling, SSE heartbeats, and optional `frpc`. |
+
+> **📱 Desktop & Mobile Responsive UX**: Mobile devices get a fixed safe-area bottom navigation bar (with live active-task badge and LLM ready indicator), Bottom-Sheet modal drawers, touch-friendly controls, and an interactive cURL / Python API snippet generator in Settings.
+
+---
+
+## Creative Studio (Comic · Doujinshi · AI Short Drama)
+
+Open **Creative Studio** from the Draw header for a guided 4-stage production pipeline (storyboarding, screentone typesetting, and `.cbz` packaging run locally at **0 CU** even while GPUs are off):
+
+| Stage | Capabilities & Dedicated Workflows |
+| :--- | :--- |
+| **① Character Bible** | Lock multi-character appearance anchor tags, outfit descriptors, and character LoRA weights (with automatic trigger deduplication); generate front/side/back sheets in one click via `doujin-char-turnaround`. |
+| **② Storyboard Director** | Choose **0-CU local rule-based breakdown** (extracts dialogue speakers, ECU/shot cues, and ending beats) or **LLM Studio** structured storyboarding for comic panels, doujinshi booklets, and `9:16` vertical drama shots. |
+| **③ Shot Production** | Isolates per-workflow baked parameters and queues batch shots: `comic-illustrious-regional` (regional attention preventing two-character color bleed), `comic-manga-screentone`, `comic-moss-multipanel-hd`, `doujin-cover-cg`, and `drama-vertical-keyframe`. |
+| **④ Finalizer & Packaging** | Built-in CJK typesetting (`fonts-wqy-microhei`) speech bubbles, halftone screentone filter, RTL/LTR reading order, one-click export to **`ComicInfo.xml`-compliant `.cbz` archives** or **long webtoon strips**, plus MiniMax H3 keyframe continuation & `ffmpeg` drama splicing. |
 
 ---
 
@@ -128,13 +143,13 @@
 
 | Platform | Recommended Method | Notes |
 | :--- | :--- | :--- |
-| **Android APK** | Install Release `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 39 workflows, zero Termux setup needed |
+| **Android APK** | Install Release `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 45 built-in workflows, zero Termux setup needed |
 | **Windows 10/11** | Double-click [ops/start-windows.bat](./ops/start-windows.bat) | Auto-creates `.venv`, installs deps, merges `NO_PROXY`, manages foreground `uvicorn` & opens browser |
 | **macOS** | Double-click [ops/start-macos.command](./ops/start-macos.command) | Auto-detects Python 3.10+, sets up `.venv`, launches local UI |
-| **Linux / Docker VPS** | `docker compose up -d --build` | Runs on `127.0.0.1:8790` with `data/` and `config/private/` mounts |
+| **Linux / Docker VPS** | `docker compose up -d --build` | Single container (bundles `ffmpeg` & `fonts-wqy-microhei`) on `127.0.0.1:8790` with `data/` and `config/` mounts |
 | **Android Termux** | One-liner [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | Supports `--lan` sharing & Termux:Widget shortcuts; see [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
 
-> **Built-in Workflows Auto-Synced**: Starting from `v1.0.49+`, all **31 bundled public workflows + 8 code-native workflows (39 total)** are automatically synced into `data/workflows/` on server startup — no manual import script required.
+> **Built-in Workflows Auto-Synced**: All **37 bundled public workflows (including 6 comic / doujinshi / short-drama workflows) + 8 code-native workflows (45 total)** are automatically synced into `data/workflows/` on startup without overwriting user edits.
 
 ### Docker VPS Quick Launch
 
@@ -163,12 +178,16 @@ powershell -ExecutionPolicy Bypass -File ops\start-windows.ps1 -Port 7860 -Proxy
 
 ```bash
 # Android Termux one-click installer
-curl -fsSL https://raw.githubusercontent.com/TizenryA/drawing-studio-release/main/ops/termux-oneclick.sh | bash
+curl -fsSL https://raw.githubusercontent.com/SakurajimMai/drawing-studio/main/ops/termux-oneclick.sh | bash
 ```
 
-### Linking Google Colab & Google Drive OAuth
+### 1-Click Google Colab & Google Drive OAuth Authorization
 
-After logging in, open **Settings → Account Authorization** in the web UI to bind separate Google accounts via manual PKCE code copy/paste, same-origin popup callback, or JSON import. Full setup walkthrough and troubleshooting (including Google Testing-mode 7-day refresh & test users): **[docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)**.
+Open **Settings → Account Authorization** in the web UI:
+- **Upload `client_secret.json` once globally**: Shared automatically across Google Drive and all multi-account Google Colab slots;
+- **1-Click link login**: Ephemeral `127.0.0.1` loopback callback listener + live flow polling complete authorization in 1–2 seconds after clicking "Allow" (zero Redirect URI configuration or manual code copy-pasting on local hosts);
+- **Remote VPS & 7-Day Expiry Bypass**: Includes 1-tap clipboard callback binding and callback-free **Device Flow** for headless IP servers, plus **`drive.file` non-sensitive scope mode** (publish your GCP app to Production without Google review to permanently avoid 7-day Testing refresh-token expiry).
+- Full step-by-step walkthrough: **[docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)**.
 
 ---
 
@@ -229,7 +248,7 @@ for chunk in resp:
 
 > Also supports `POST /v1/responses`, `POST /v1/responses/input_tokens`, `GET /v1/models/{model_id}` (returning `capabilities`, `supported_parameters`, `supported_reasoning_efforts`), single-model alias fallback rewriting, and safe `reasoning` sanitization across `llama.cpp` and `ninfer`.
 
-### 2. OpenAI SDK — Synchronous Image Generation (`/v1/images/generations`)
+### 2. OpenAI SDK — Image Generation & Automatic LoRA / Trigger Mounting (`/v1/images/generations` & `/v1/images/edits`)
 
 ```python
 from openai import OpenAI
@@ -240,37 +259,48 @@ client = OpenAI(
 )
 
 result = client.images.generate(
-    model="moss_image_sft_int8_convrot.safetensors",
+    model="wai_illustrious_sdxl_v17.safetensors",
     prompt="1girl, ink wash anime editorial illustration, lantern courtyard",
     size="832x1248",
     extra_body={
         "project": "Character Design",
+        # Supports "name:weight", "<lora:name:weight>", or {"civitai_version_id": ...}
+        "loras": ["anima_hsr_cg.safetensors:0.85"],
+        "auto_trigger_words": True,  # Automatically injects recorded LoRA trigger words
         "comfy": {
-            "workflow_id": "moss-sft",
+            "workflow_id": "pack-illustrious-seedvr2",
             "steps": 28,
-            "cfg": 3.5,
-            "shift": 3.5,
-            "sampler": "er_sde",
-            "scheduler": "simple",
+            "cfg": 5.5,
         },
     },
 )
 ```
 
-### 3. Zero-Dependency CLI Tools & Async Task Queue
+> Settings includes an **interactive cURL & Python API snippet generator** (pre-filled with your active `ds-...` key across Civitai pull, `/v1/images/*`, `/v1/models`, `/api/loras`, and `/api/tasks`).
+
+### 3. Civitai Direct Pull, Zero-Dependency CLI & Async Task Queue
 
 ```bash
 export DRAWING_URL="http://127.0.0.1:8790"
 export DRAWING_API_KEY="ds-your-api-key"
 
-# 1. Stream public models or preset packs directly into Google Drive
+# 1. Resolve any Civitai URL / Version ID / AIR URN and stream directly to Google Drive
+python3 ops/download_models.py --civitai "https://civitai.com/models/123456" --wait
+python3 ops/download_models.py --civitai "urn:air:sdxl:lora:civitai:123456@789012" --wait
+
+# 2. Stream missing workflow models or preset packs directly into Google Drive
 python3 ops/download_models.py --workflow moss-sft --mode auto --wait
 python3 ops/download_models.py --pack qwen4-l4-ninfer --hf-mirror --wait
 
-# 2. Deploy Qwen4 NInfer or Essay Humanizer v2.0 + run smoke test
+# 3. Deploy Qwen4 NInfer or Essay Humanizer v2.0 + run smoke test
 python3 ops/deploy_llm.py --preset qwen4-35b-a3b-g4-ninfer --gpu G4 --smoke-test
 
-# 3. Enqueue an asynchronous task via REST
+# 4. Pull a Civitai LoRA or enqueue a LoRA-enabled task via REST
+curl -sS -X POST "$DRAWING_URL/api/civitai/pull" \
+  -H "Authorization: Bearer $DRAWING_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"input": "https://civitai.com/models/123456", "mode": "auto"}'
+
 curl -sS -X POST "$DRAWING_URL/api/tasks" \
   -H "Authorization: Bearer $DRAWING_API_KEY" \
   -H "Content-Type: application/json" \
@@ -278,20 +308,35 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
     "workflow_id": "moss-base",
     "project": "Poster Collection",
     "prompt": "1girl, dramatic chiaroscuro rim light, painterly illustration",
+    "loras": ["moss_oblivion_cgi_v1.safetensors:0.85"],
+    "auto_trigger_words": true,
     "width": 896, "height": 1344, "steps": 36, "cfg": 3.2, "shift": 5.0
   }'
 ```
 
 ---
 
+## Modular Architecture & Plugin Extensibility
+
+Drawing Studio is organized into domain-focused packages with a **dual-track, zero-core-invasion extension engine**:
+
+- **Backend Domain Packages**: `backend/routers/` (9 domain route modules), `backend/workflow_engine/` (`ui_schema` inference & coercion, dynamic loader registry, `WorkflowMutator`, regional attention & H3/SeedVR2 compilers), `backend/studio_engine/` (blueprint & page-template registries, storyboarder, screentone/bubble compositor, `.cbz` exporter), and `backend/extensions.py`.
+- **Frontend Domain Packages**: `web/src/domain/` (priority-weighted workflow category registry & sync state), `web/src/components/{draw,pickers,studio}/` (dynamic custom parameter panel, pickers, 4-stage Creative Studio), and `web/src/demo/` (pluggable client router).
+- **Zero-Code JSON Manifests (`data/extensions/*.json`)**: Register catalog models, download packs, third-party ComfyUI loader node mappings, Creative Studio blueprints, and comic page templates — hot-reloadable anytime via `POST /api/extensions/reload`.
+- **Sandboxed Python Plugins (`data/plugins/*.py`)**: Mount authenticated FastAPI sub-routers (`/api/ext/<plugin_id>/*`), `WorkflowMutator` graph hooks, and lifecycle listeners via `register(ctx)` with automatic fault isolation and rollback.
+- Full developer guide & runnable templates: **[docs/EXTENSIBILITY.md](./docs/EXTENSIBILITY.md)**.
+
+---
+
 ## Advanced Reference
 
 <details>
-<summary>📦 39 Built-in Workflows (8 Code-Native + 31 Public Bundled Graphs)</summary>
+<summary>📦 45 Built-in Workflows (8 Code-Native + 37 Public Bundled Graphs)</summary>
 
 | Category | Count | Workflow IDs | Purpose |
 | :--- | :---: | :--- | :--- |
 | **Core Built-ins** | 8 | `sdxl-txt2img`, `sdxl-img2img`, `sdxl-inpaint`, `sdxl-hires`, `esrgan`, `seedvr2`, `video-seedvr2`, `supir` | Auto-detects SDXL Checkpoints & MOSS UNETs; includes ESRGAN & SeedVR2 image/video refiner graphs |
+| **Comic / Doujin / Short Drama** | 6 | `comic-illustrious-regional`, `comic-manga-screentone`, `comic-moss-multipanel-hd`, `doujin-char-turnaround`, `doujin-cover-cg`, `drama-vertical-keyframe` | Regional attention anti-color-bleed, B&W manga screentone lineart, MOSS 2K multi-panel, character turnaround sheet, doujin cover CG & 9:16 vertical drama keyframes |
 | **MOSS Image & Dual-Sample** | 3 | `moss-base`, `moss-sft`, `krea2-moss-dual` | MOSS Base (BF16), MOSS SFT (INT8), Krea2 Turbo + MOSS dual sampling |
 | **MOSS Civitai Styles** | 6 | `moss-civitai-3415950`, `3426609`, `3430983`, `3433283`, `3436193`, `3441491` | Oblivion CGI, 3D Character Render, 2.5D/3D, Blender 3D V2 |
 | **Anima / Illustrious** | 6 | `anima-base`, `pack-anima-seedvr2`, `pack-illustrious-seedvr2`, `hsr-style-1852115`, `3066017`, `3069004` | Clean `anima-base` preset + SeedVR2 refinement chains |

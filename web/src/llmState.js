@@ -1,12 +1,6 @@
-export const LLM_GPU_VRAM_GB = {
-  G4: 96,
-  H100: 80,
-  A100_80GB: 80,
-  A100: 40,
-  L4: 24,
-  V100: 16,
-  T4: 16,
-};
+import { GPU_VRAM_GB, effectiveGpuVramGb, computeBaseRuntimeViewState } from './machineState.js';
+
+export const LLM_GPU_VRAM_GB = GPU_VRAM_GB;
 
 export const ESSAY_HUMANIZER_MODES = {
   chat: {
@@ -58,69 +52,46 @@ export function formatHumanizerPrompt(modeId, userText) {
   return mode.template(String(userText || '').trim());
 }
 
+const LLM_ACTIVE_STATES = [
+  'allocation_unknown',
+  'stopping',
+  'allocating',
+  'waiting_for_capacity',
+  'bootstrapping',
+  'downloading_binary',
+  'downloading_model',
+  'starting_llm',
+  'ready',
+];
+
 export function getLlmViewState(llmRuntime, llmError) {
-  const uncertain = !llmRuntime || !!llmError;
-  const state = llmRuntime?.state;
+  const base = computeBaseRuntimeViewState(llmRuntime, llmError, LLM_ACTIVE_STATES);
   const engine = llmRuntime?.engine || llmRuntime?.config?.engine || 'llama_cpp';
   const engineBin = engine === 'ninfer' ? 'ninfer-serve' : 'llama-server';
-  const hasRuntimeId = Boolean(llmRuntime?.runtime_id || llmRuntime?.endpoint);
-  const isUnknown = state === 'allocation_unknown';
-  const isDisconnected = state === 'disconnected';
-  const isWaitingCapacity = state === 'waiting_for_capacity';
-  const active = [
-    'allocation_unknown',
-    'stopping',
-    'allocating',
-    'waiting_for_capacity',
-    'bootstrapping',
-    'downloading_binary',
-    'downloading_model',
-    'starting_llm',
-    'ready',
-  ].includes(state);
-  const ready = state === 'ready';
-  const canStart = !uncertain && !hasRuntimeId && ['off', 'error'].includes(state);
-  const needsReset = !uncertain && (isUnknown || isDisconnected || (state === 'error' && hasRuntimeId));
 
   let statusSubtitle;
-  if (ready) {
+  if (base.ready) {
     statusSubtitle = `OpenAI 兼容接口在线（${llmRuntime?.model_alias || llmRuntime?.config?.model_alias || 'LLM'} · ${engine === 'ninfer' ? 'NInfer' : 'llama.cpp'}）`;
-  } else if (uncertain) {
+  } else if (base.uncertain) {
     statusSubtitle = '正在获取大模型机器状态，请稍候…';
-  } else if (isDisconnected) {
+  } else if (base.isDisconnected) {
     statusSubtitle = llmRuntime?.error || 'Colab LLM 运行时连接已中断，请安全复位后重新开机';
-  } else if (isWaitingCapacity) {
+  } else if (base.isWaitingCapacity) {
     statusSubtitle = llmRuntime?.message || '暂无空闲算力，正在自动排队抢卡…';
-  } else if (state === 'downloading_binary') {
+  } else if (base.state === 'downloading_binary') {
     statusSubtitle = llmRuntime?.message || `正在下载并校验 ${engineBin}…`;
-  } else if (state === 'downloading_model') {
+  } else if (base.state === 'downloading_model') {
     statusSubtitle = llmRuntime?.message || '正在优先检查 Drive 缓存或从 Hugging Face 拉取权重…';
-  } else if (state === 'starting_llm') {
+  } else if (base.state === 'starting_llm') {
     statusSubtitle = llmRuntime?.message || '正在加载模型至显存并启动 OpenAI 服务…';
   } else {
     statusSubtitle = llmRuntime?.message || '按需部署 Qwen4 256K/512K NInfer、Essay Humanizer v2.0 或 Qwen3.8 OpenAI 服务';
   }
 
-  const showMemory = !uncertain && !isDisconnected && !isWaitingCapacity && state !== 'off' && llmRuntime?.memory_used != null;
-  const memoryPercent = showMemory && llmRuntime?.memory_total
-    ? Math.min(100, (100 * llmRuntime.memory_used) / llmRuntime.memory_total)
-    : 0;
-
   return {
-    uncertain,
-    state,
+    ...base,
     engine,
-    hasRuntimeId,
-    isUnknown,
-    isDisconnected,
-    isWaitingCapacity,
-    active,
-    ready,
-    canStart,
-    needsReset,
     statusSubtitle,
-    showMemory,
-    memoryPercent,
   };
 }
 
@@ -166,8 +137,7 @@ export function getLlmVramWarning({
   highRam = false,
 }) {
   const gpuKey = String(gpu || 'L4').toUpperCase();
-  const baseVram = LLM_GPU_VRAM_GB[gpuKey] || 0;
-  const gpuVramGb = (gpuKey === 'A100' && highRam) ? 80 : baseVram;
+  const gpuVramGb = effectiveGpuVramGb(gpuKey, highRam);
   const estimatedGb = estimateLlmVramGb({
     modelSizeGb,
     mmprojGb,

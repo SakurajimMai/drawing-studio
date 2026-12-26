@@ -3,18 +3,21 @@ set -euo pipefail
 
 # One-click installer & launcher for Drawing Studio on Android Termux.
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/TizenryA/drawing-studio-release/main/ops/termux-oneclick.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/SakurajimMai/drawing-studio/main/ops/termux-oneclick.sh | bash
 # Optional env vars:
 #   DRAWING_VERSION=1.1.2
+#   DRAWING_GITHUB_REPO="SakurajimMai/drawing-studio"
 #   DRAWING_STUDIO_DIR="$HOME/drawing-studio"
 #   GITHUB_PROXY="https://ghproxy.net/"   # optional GitHub download accelerator prefix
 
 VERSION="${DRAWING_VERSION:-1.1.2}"
 TARGET_DIR="${DRAWING_STUDIO_DIR:-$HOME/drawing-studio}"
-GITHUB_REPO="TizenryA/drawing-studio-release"
+GITHUB_REPO="${DRAWING_GITHUB_REPO:-SakurajimMai/drawing-studio}"
+FALLBACK_GITHUB_REPO="TizenryA/drawing-studio-release"
 ZIP_NAME="drawing-studio-${VERSION}-android-termux.zip"
 RAW_URL="https://github.com/${GITHUB_REPO}/releases/download/v${VERSION}/${ZIP_NAME}"
 DOWNLOAD_URL="${GITHUB_PROXY:-}${RAW_URL}"
+FALLBACK_DOWNLOAD_URL="${GITHUB_PROXY:-}https://github.com/${FALLBACK_GITHUB_REPO}/releases/download/v${VERSION}/${ZIP_NAME}"
 
 echo "============================================================"
 echo "  Drawing Studio v${VERSION} · Termux 一键安装与启动"
@@ -42,7 +45,10 @@ cleanup_dl() {
 trap cleanup_dl EXIT
 
 echo "[Download] Fetching ${ZIP_NAME} ..."
-curl -fsSL "$DOWNLOAD_URL" -o "$TMP_ZIP"
+if ! curl -fsSL "$DOWNLOAD_URL" -o "$TMP_ZIP" 2>/dev/null; then
+  echo "[Download] Falling back to upstream release bundle (${FALLBACK_GITHUB_REPO}) ..."
+  curl -fsSL "$FALLBACK_DOWNLOAD_URL" -o "$TMP_ZIP"
+fi
 
 echo "[Extract] Unpacking to $TARGET_DIR (existing data/ & config/ preserved)..."
 unzip -q -o "$TMP_ZIP" -d "$TMP_EXTRACT"

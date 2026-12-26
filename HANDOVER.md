@@ -1,12 +1,22 @@
-# Drawing Studio (`v1.1.1`) 源码与架构交接文档
+# Drawing Studio (`v1.1.2+` 模块化增强版) 源码与架构交接文档
 
-本文档面向接手维护、二次开发或独立部署 **Drawing Studio** 的工程师，基于 `v1.1.1` 公开版源码编写，所有路由、字段、模块职责、工作流清单与约束条件均与当前源码逐一对应。
+本文档面向接手维护、二次开发或独立部署 **Drawing Studio** 的工程师，基于 `v1.1.2` 模块化与漫剧工坊增强版源码编写，所有路由、字段、模块职责、工作流清单（**45 个内置工作流 = 37 个公开工作流 JSON + 8 个代码原生工作流**）与约束条件均与当前源码逐一对应。
 
 ---
 
 ## 1. 版本基线与演进历史
 
-- **源码基线版本**：`1.1.1`（`backend/main.py` 中的 `FastAPI(..., version='1.1.1')`、`GET /api/health` 返回 `{"ok": true, "version": "1.1.1"}`、`web/package.json` 版本号 `1.1.1`、`android/app/build.gradle` `versionCode 10101` / `versionName "1.1.1"`）。
+- **源码基线版本**：`1.1.2`（`backend/main.py` 中的 `FastAPI(..., version='1.1.2')`、`GET /api/health` 返回 `{"ok": true, "version": "1.1.2"}`、`web/package.json` 版本号 `1.1.2`、`android/app/build.gradle` `versionName "1.1.2"`）。
+- **`1.1.2` 全栈模块化与五大核心升级（漫剧创作工坊、Civitai 在线中心、极简一键 OAuth、响应式 UI、插件扩展体系）**：
+  - **Google Drive & Google Colab 极简一键授权链接登录**：重构 [backend/oauth_flow.py](./backend/oauth_flow.py)、[backend/routers/oauth_routes.py](./backend/routers/oauth_routes.py) 与 [web/src/components/OAuthPanel.jsx](./web/src/components/OAuthPanel.jsx)，支持**全局共享客户端凭证**（`POST /api/oauth/client`，仅需导入一次 `client_secret.json` 即可在 Drive 与多 Colab 账号间共用）、**`127.0.0.1` 临时回环回调监听**与前端流状态自动轮询（`GET /api/oauth/flows/{flow_id}`）、远程无域名剪贴板一键绑定、免回调设备码登录（Device Flow）以及免 7 天过期/免 Google 审核发布正式版的 `drive.file` 非敏感权限模式（详见 [docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)）；
+  - **Civitai LoRA 在线搜索与一键直拉 Drive + 生图 API 增强**：新增 [backend/civitai.py](./backend/civitai.py)、[web/src/components/CivitaiPanel.jsx](./web/src/components/CivitaiPanel.jsx) 与 [web/src/civitaiHelpers.js](./web/src/civitaiHelpers.js)，支持关键词/类型/底模家族/排序/NSFW 在线检索（`GET /api/civitai/search`）、任意模型页 URL / Version ID / AIR URN（`urn:air:...`）智能解析（`POST /api/civitai/resolve`）与一键流式拉取至 Google Drive（`POST /api/civitai/pull`，自动记录触发词与底模家族），Civitai Token 以 `0600` 权限安全持久化；同时增强 `GET /api/loras`、`GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`、`POST /api/tasks`（支持 `"name:0.8"`、`"<lora:name:0.8>"`、`{"civitai_version_id": ...}` 简写与 `auto_trigger_words` 触发词自动补全）及 [ops/download_models.py](./ops/download_models.py) `--civitai` CLI；
+  - **全站桌面端与移动端 UI 响应式升级**：新增 [web/src/civitai-mobile.css](./web/src/civitai-mobile.css)，配备移动端底部固定安全区主导航（含运行中任务数角标与 LLM 在线呼吸灯）、Bottom-Sheet 抽屉弹窗、44px+ 触控热区适配、绘图页 LoRA 触发词胶囊一键插入（兼容普通文本与 MOSS 坐标 JSON），以及 [Settings.jsx](./web/src/pages/Settings.jsx) 内置交互式 `cURL` / `Python` API 调用示例生成器；
+  - **漫画、同人志、AI 短剧 6 套专精工作流与四阶段可视化「创作工坊」**：新增 6 套公开工作流（`comic-illustrious-regional`、`comic-manga-screentone`、`comic-moss-multipanel-hd`、`doujin-char-turnaround`、`doujin-cover-cg`、`drama-vertical-keyframe`，总计 **37 个公开工作流 + 8 个代码原生 = 45 个内置工作流**），以及 [backend/creative_studio.py](./backend/creative_studio.py)、[backend/studio_engine/](./backend/studio_engine/)、[web/src/components/CreativeStudioModal.jsx](./web/src/components/CreativeStudioModal.jsx)、[web/src/components/studio/](./web/src/components/studio/) 与 [web/src/creativeStudio.js](./web/src/creativeStudio.js)，打通「角色设定锁定 & 三视图 → 0 CU 本地 / LLM 剧本拆镜 → 分区防串色 / MOSS 批量出图 → 半色调网点 + 中文字体（`fonts-wqy-microhei`）对白气泡拼版导出 `ComicInfo.xml` 标准 `.cbz` / 条漫长图 / H3 短剧拼接」完整闭环；
+  - **全栈代码去重、领域模块化拆分与插件/JSON 热扩展体系**：将后端核心大文件拆分为 [backend/routers/](./backend/routers/)（9 大领域路由）、[backend/workflow_engine/](./backend/workflow_engine/)、[backend/studio_engine/](./backend/studio_engine/)，前端拆分为 [web/src/domain/](./web/src/domain/)、[web/src/components/draw/](./web/src/components/draw/)、[web/src/components/pickers/](./web/src/components/pickers/)、[web/src/components/studio/](./web/src/components/studio/)、[web/src/demo/](./web/src/demo/)；新增 [backend/extensions.py](./backend/extensions.py) 支持 `data/extensions/*.json` 零代码声明式在线热重载（`POST /api/extensions/reload`）、`data/plugins/*.py` 异常隔离沙箱插件、工作流 `ui_schema` 自动参数面板（`WorkflowCustomParamsPanel.jsx`）及开发手册 [docs/EXTENSIBILITY.md](./docs/EXTENSIBILITY.md)。
+- **`1.1.1` → `1.1.2` 核心变更（OpenAI Responses API、LLM 传输硬化与 Issues #17–#20）**：
+  - 支持 OpenAI `POST /v1/responses`、`POST /v1/responses/input_tokens`、`GET /v1/models/{model_id}` 能力元数据（`capabilities` / `supported_reasoning_efforts`）与单模型别名自动兜底重写；
+  - LLM 代理大请求自动 `zlib` 压缩（`>= 4 KiB`）与 `> 1.5 MB` 远端临时文件分片写入、长上下文 Prefill 期间每 15s 输出 `: keep-alive` SSE 心跳；
+  - SQLite 持久化会话（`sessions` 表）与异步 `scrypt` 认证下放线程池，避免事件循环阻塞。
 - **`1.1.0` → `1.1.1` 核心变更（内存泄漏修复、PR #13 & Issues #10–#16）**：
   - **流式上传有界内存重构 + Fake-IP / 代理 DNS 修复（Issue #16）**：[backend/model_downloader.py](./backend/model_downloader.py) 将默认分片调为 8 MiB（`DRAWING_DOWNLOAD_CHUNK_MB` `[1, 32]` MiB）、单次预分配 `bytearray`/`memoryview` 复用缓冲区 + `_iter_memoryview_slices` 流式 PUT + 持久化 `httpx.AsyncClient` / `requests.Session` + `_trim_process_memory()`，彻底消除多 GB 上传期间原生堆碎片暴涨；同时在设置代理或 `resolve_dns=False` 时跳过本地 DNS 校验，放行域名解析到 `198.18.0.0/15`（TUN Fake-IP）并保留字面私有 IP 拦截；
   - **PR #13 & NInfer 架构校验 & LLM Keep-Alive WebSocket 池（Issues #11.1 / #14 / #15）**：同步 `SPK1337` 新文件名与 SHA-256（含自动迁移），新增 `validate_ninfer_gpu_compatibility()` 阻止架构错配；[backend/llm_runtime.py](./backend/llm_runtime.py) 将内核 HTTP 操作移出 `_proxy_pool_lock`、升级长连接 WS 池与就绪预热、加入发送前单次重试、修复 `open_stream()` EOF 取消竞态并复用空闲槽位读取日志；
@@ -81,7 +91,16 @@
    - 支持从长篇 Markdown 笔记或大模型输出中自动拆分多个分镜/关键帧代码块，提取正向提示词、负向提示词、尺寸、步数、CFG、Sampler/Scheduler、`shift` 与 LoRA 权重，支持逐条微调并批量提交队列。
 5. **H3 视频关键帧网格与参数控制（`web/src/components/KeyframeGrid.jsx` + `web/src/h3Video.js`）**：
    - 支持最多 9 张参考图/关键帧拖拽或按键排序、可选手动帧号指定、路线 B 续写重叠帧选择（`5` 帧 / `22` 帧）、补帧选项（`off` / `48` / `60` fps）与 `video_crf`（`0..30`）。
-6. **预设管理**：保存、加载和删除常用参数组合（`/api/presets`），提交后保留项目/LoRA 等上下文或从图库作品一键「复用参数」「局部重绘」「尾段续写」。
+6. **LoRA 触发词胶囊、分区防串色与 `ui_schema` 动态扩展参数**：
+   - 挂载带触发词的 LoRA 后，绘图页展示可点击触发词胶囊，一键切换写入/移除正向提示词（同时兼容普通文本与 MOSS JSON 排版结构）；
+   - `RegionalComicSection.jsx` 支持双人/多区域漫画注意力分区提示词编排，搭配 `comic-illustrious-regional` 防止角色服饰发色串色；
+   - `WorkflowCustomParamsPanel.jsx` 根据工作流显式声明的 `ui_schema` 或 `mapping` 非核心字段自动推导渲染滑块、下拉框、开关与数值控件。
+7. **四阶段可视化创作工坊（`CreativeStudioModal.jsx` + `backend/creative_studio.py` + `backend/studio_engine/`）**：
+   - **车间 ① 角色设定（`CharacterBiblePanel`）**：维护多角色外观锚点 Tag 与专属人物 LoRA，一键提交 `doujin-char-turnaround` 生成三视图设定表；
+   - **车间 ② 剧本拆镜（`StoryboardDirectorPanel`）**：提供 **0 CU 本地规则结构化拆镜**与 **LLM Studio 智能拆镜**双模式，覆盖漫画页、同人志本子与 `9:16` 竖屏短剧蓝图；
+   - **车间 ③ 分镜出图（`ShotProductionPanel`）**：自动隔离目标工作流烘焙参数并批量提交各镜头生成任务；
+   - **车间 ④ 拼版成册 & 短剧成片（`FinalizerPanel` / `DramaVideoFinalizer`）**：服务端基于 Pillow + `fonts-wqy-microhei` 自动渲染半色调网点（Screentone）与对白气泡嵌字（`POST /api/studio/compose-page`），导出内含 `ComicInfo.xml` 的标准 `.cbz` 漫画归档或高清条漫长图（`POST /api/studio/export-booklet`），或串联 H3 关键帧续写与 `ffmpeg` 拼接成片。
+8. **预设管理**：保存、加载和删除常用参数组合（`/api/presets`），提交后保留项目/LoRA 等上下文或从图库作品一键「复用参数」「局部重绘」「尾段续写」。
 
 ### 2.2 任务队列与实时监控（`web/src/pages/Tasks.jsx` + `backend/tasks.py`）
 
@@ -100,7 +119,11 @@
 2. **模型按需同步与断点续传**：
    - 同步通过 Colab Jupyter 控制通道在 GPU 内核侧直接向 Google Drive 下载，采用 `asyncio.Semaphore(2)` 限制并发数；写入 `.part` 临时文件并校验 MD5/字节数，取消时保留 `.part` 以备续传。
    - 在提交任务时，后端读取 ComfyUI `/object_info` 检查所有加载器声明的模型文件是否已在 GPU 就绪，仅同步缺失模型。
-3. **自定义工作流导入与自动映射**：
+3. **Civitai 在线搜索、智能解析与一键拉取至 Google Drive（`backend/civitai.py` + `web/src/components/CivitaiPanel.jsx`）**：
+   - 支持按关键词、模型类型（LoRA / Checkpoint / LyCORIS 等）、底模家族（Illustrious / SDXL / Pony / Anima / Flux / MOSS 等）、排序与 NSFW 等级在线浏览 Civitai；
+   - 支持粘贴任意 Civitai 模型页链接、版本直链、数字 ID 或 AIR URN（`urn:air:...`）一键解析并流式拉取至对应 Drive 目录，自动提取写入 `trigger_words`、`family` 与封面元信息；
+   - `GET /api/loras` 返回已入库 LoRA 列表、触发词与推荐权重，配合 `/v1/images/*` 与 `/api/tasks` 的 LoRA 简写与 `auto_trigger_words: true` 实现一行 API 自动挂载。
+4. **自定义工作流导入与自动映射**：
    - 支持上传 ComfyUI **API Format JSON** 或 **LiteGraph UI Workflow JSON**（有就绪 GPU 时自动调用 `/object_info` 转换为 API 图）。
    - 支持动态 LoRA 槽位匹配（优先按 `node_id` 精确匹配，其次按文件名匹配；未命中槽位且已启用的 LoRA 自动串接追加到模型链尾部）。
 
@@ -128,34 +151,48 @@
 1. **Colab 生命周期状态机**：
    - 状态枚举：`off` → `allocating` → `bootstrapping` → `syncing` → `starting` → `starting_comfy` → `ready`，异常/结束态包括 `stopping`、`disconnected`、`allocation_unknown`、`error`。
    - `start()` 前通过 `reserve_start()` 原子占位防止并发重复申请 GPU；若开机或释放遇到模棱两可的网络异常，切入 `allocation_unknown` 并保留句柄等待人工核对/重置，不盲目重开第二个实例。
-2. **安全设置与独立 OAuth2 授权管理（`backend/oauth_flow.py` + `web/src/components/OAuthPanel.jsx`）**：
-   - 管理员密码使用随机 16 字节盐 + `hashlib.scrypt(n=16384, r=8, p=1)` 存储；登录颁发 30 天有效 `drawing_session` HttpOnly Strict Cookie。
-   - 内置独立的 Google Colab 与 Google Drive 授权向导，支持三种绑定方式：**PKCE 手动复制授权码/回调 URL**、**同源 HTTPS 弹窗回调**（`/api/oauth/{purpose}/callback`，由一次性高熵 `state` 令牌防护 CSRF）、**直接导入已有 JSON 凭据并联网验活**，以及 **测试连通性** 与 **解绑清理**。
-   - 凭据通过 `private_json` 严格以 `0600` 权限落盘至 `colab.json` / `drive.json`；`GET /api/settings` 与 `/api/oauth/*` 自动脱敏所有 `*token*`、`*secret*`、`*credential*`、`password_hash` 字段，仅返回掩码后 `client_id_preview` 与 `account_email`。GCP Testing 模式下签发的 `refresh_token` 默认约 7 天过期，可在界面一键「重新授权」续期，说明见 [docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)。
-   - 支持创建/查看前缀/随时吊销 `ds-...` 格式 API Key；`/v1/*` 请求记录耗时、状态码和 Key ID（`GET /api/requests`）。
+2. **安全设置与极简一键 OAuth2 授权管理（`backend/oauth_flow.py` + `web/src/components/OAuthPanel.jsx`）**：
+   - 管理员密码使用随机 16 字节盐 + 异步 `hashlib.scrypt(n=16384, r=8, p=1)` 存储；登录颁发 30 天有效 SQLite 持久化 `drawing_session` HttpOnly Strict Cookie。
+   - 内置独立的 Google Colab（支持动态多账号槽位热切换）与 Google Drive 授权向导：全局仅需上传一次 `client_secret.json`（`POST /api/oauth/client`），支持 **`127.0.0.1` 临时回环监听一键自动回调登录**（配合 `GET /api/oauth/flows/{flow_id}` 自动轮询完成）、**远程无域名剪贴板一键绑定**、**免回调设备码登录（Device Flow）**、**同源 HTTPS 弹窗回调**、**JSON 凭据导入验活**，以及 Drive **`drive.file` 非敏感权限模式**（发布 GCP 正式版免人工审核，消除 Testing 模式 7 天 `refresh_token` 过期，详见 [docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)）。
+   - 凭据与 Civitai API Token 均通过 `private_json` / `0600` 权限落盘；`GET /api/settings` 与 `/api/oauth/*` 自动脱敏所有敏感字段，仅返回掩码预览与 `account_email`。
+   - 支持创建/查看前缀/随时吊销 `ds-...` 格式 API Key，并在设置页内置**交互式 `cURL` / `Python` API 调用示例生成器**；`/v1/*` 请求记录耗时、状态码和 Key ID（`GET /api/requests`）。
 
 ---
 
-## 3. 代码结构导航
+## 3. 模块化架构与插件扩展体系
+
+自模块化重构起，Drawing Studio 前后端核心大文件已按单一职责原则拆分为高内聚领域子包，并内置**零代码 JSON 声明式扩展（`extensions/*.json`、`data/extensions/*.json`）**、**Python 插件沙箱（`plugins/*.py`、`data/plugins/*.py`）**、**工作流 `ui_schema` 自动参数面板**与**可插拔 Demo 路由表**：
+
+- **完整扩展与插件开发手册**：详见 **[docs/EXTENSIBILITY.md](./docs/EXTENSIBILITY.md)**（含分层架构图、`catalog_items` / `model_packs` / `loader_mappings` / `studio_blueprints` JSON 清单模板、`ui_schema` 自动控件推导、`ExtensionContext` Python 插件示例及 `registerWorkflowCategoryRule` / `registerDemoRoute` 前端扩展接口）。
+
+### 代码结构导航
 
 | 路径 | 职责说明 |
 | :--- | :--- |
-| [backend/main.py](./backend/main.py) | FastAPI 应用入口、生命周期管理（`lifespan`）、中间件鉴权、全部 `/api/*` 与 `/v1/*` 路由、`/comfy/*` HTTP/WS 代理、SSE `/api/events`、空闲自动关机看门狗 `idle_watchdog` |
+| [backend/main.py](./backend/main.py) & [backend/routers/](./backend/routers/) | FastAPI 应用入口（生命周期 `lifespan`、中间件鉴权、状态容器与空闲看门狗），领域路由拆分为 `auth_settings.py`、`oauth_routes.py`、`runtime_routes.py`、`llm_routes.py`、`models_routes.py`、`tasks_workflows_routes.py`、`gallery_routes.py`、`openai_compat.py`、`extensions_routes.py` |
+| [backend/extensions.py](./backend/extensions.py) | `ExtensionManager` & `ExtensionContext`：声明式 JSON 清单热重载与 Python 插件加载、异常隔离回滚、自定义路由挂载及生命周期事件分发 |
+| [backend/civitai.py](./backend/civitai.py) | Civitai REST v1 搜索、任意链接/Version ID/AIR URN 解析、一键流式拉取至 Google Drive、`0600` Token 持久化与 `/api/loras` 目录增强 |
 | [backend/auth.py](./backend/auth.py) | `Auth`：scrypt 密码校验、30 天 Session Cookie、可吊销 `ds-...` API Key |
-| [backend/oauth_flow.py](./backend/oauth_flow.py) | `OAuthFlowManager`：Google Colab / Drive 独立 OAuth2 PKCE、同源回调、凭据导入验活与连通性测试 |
+| [backend/oauth_flow.py](./backend/oauth_flow.py) | `OAuthFlowManager`：Google Colab / Drive 全局共享客户端、自动回环监听、设备码、同源回调与凭据导入验活 |
 | [backend/database.py](./backend/database.py) | `Database`：SQLite WAL 封装、主表 `records(kind, id, payload)`、二级索引 `gallery_index` 与 `tasks_index`、轻量摘要构造 |
 | [backend/runtime.py](./backend/runtime.py) | `OAuth` 与 `Runtime`：Colab OAuth 自动刷新、隧道交互（`/tun/m/*`）、Jupyter Kernel WebSocket 命令执行、断连检测、CU 计费与显存探测 |
-| [backend/comfy.py](./backend/comfy.py) | `Comfy`：在 Colab 内核侧执行 ComfyUI HTTP/WS 代理请求、多端口健康探测、Drive 模型分块断点下载到 Colab 磁盘 |
+| [backend/comfy.py](./backend/comfy.py) | `Comfy`：在 Colab 内核侧执行 ComfyUI HTTP/WS 代理请求、多端口健康探测、Drive 模型独立子进程断点下载到 Colab 磁盘 |
 | [backend/drive.py](./backend/drive.py) | `Drive`：Google Drive API v3 客户端、文件夹缓存与项目目录管理、分块上传（含 Resumable 会话）、`'llm'` 分类扫描与下载校验 |
-| [backend/model_catalog.py](./backend/model_catalog.py) | 公开模型目录、`MODEL_PACKS`（含 SeedVR2/RIFE/Qwen4/Essay Humanizer）、工作流缺模映射与 URL 解析 |
+| [backend/model_catalog.py](./backend/model_catalog.py) | 可扩展公开模型目录（`register_catalog_item` / `register_model_pack`）、`MODEL_PACKS`、工作流缺模映射与 URL 解析 |
 | [backend/model_downloader.py](./backend/model_downloader.py) | `DriveModelDownloader`：`server` 零本地落盘流式直传与 `colab` 机房高速中转下载至 Drive（含 SHA-256 校验与 SSRF 防护） |
 | [backend/llm_runtime.py](./backend/llm_runtime.py) & [colab/llm_bootstrap.py](./colab/llm_bootstrap.py) | `LlmRuntime` 与 GPU 启动器：支持 `llama_cpp` / `ninfer` 双引擎、Qwen4 L4 256K / G4 512K、Essay Humanizer v2.0、Drive 缓存优先与可选 `frpc` 隧道 |
-| [backend/workflows.py](./backend/workflows.py) | `WorkflowStore`：8 个内置工作流生成（`_builtin`）、UI→API 图转换（`ui_to_api`）、参数映射、H3 控制与 `17k+5` 帧对齐、SeedVR2 参数校验、LoRA 槽位精确更新与尾链动态追加 |
+| [backend/workflows.py](./backend/workflows.py) & [backend/workflow_engine/](./backend/workflow_engine/) | `WorkflowStore` 门面与子引擎：`schema.py`（`ui_schema` 推导与参数应用）、`registry.py`（动态加载器映射与 `WorkflowMutator`）、`ui_converter.py`、`regional.py`、`h3_video.py`、`seedvr2.py`、`node_adapters.py`、`builtins.py` |
+| [backend/creative_studio.py](./backend/creative_studio.py) & [backend/studio_engine/](./backend/studio_engine/) | 漫画 / 同人志 / AI 短剧工业化流水线引擎：动态蓝图与拼版版式注册表、0-CU 本地与 LLM 结构化拆镜、半色调网点滤镜与气泡嵌字、`ComicInfo.xml` 标准 `.cbz` 成册与条漫长图导出 |
 | [backend/tasks.py](./backend/tasks.py) | `Tasks`：持久化任务队列、双端口并发与重任务互斥调度、输入素材上传、ComfyUI 轮询与结果收集归档 |
 | [backend/gallery.py](./backend/gallery.py) | `Gallery`：图库归档、WebP 缩略图与高清预览生成、Drive 同步与项目迁移、256MB/512MB LRU 缓存修剪、`ffmpeg` 抽帧与视频拼接 |
-| [colab/bootstrap.py](./colab/bootstrap.py) | 注入 Colab GPU 执行的启动脚本：克隆/更新 ComfyUI、安装白名单 GitHub 自定义节点、链接 RIFE 权重、按指定 `workers`（1 或 2）启动 ComfyUI 进程 |
+| [colab/bootstrap.py](./colab/bootstrap.py) | 注入 Colab GPU 执行的启动脚本：克隆/更新 ComfyUI、安装内置及 `extra_custom_nodes` GitHub 白名单节点、链接 RIFE 权重并启动 ComfyUI |
 | [web/src/App.jsx](./web/src/App.jsx) | 应用壳层、登录态、导航（绘图/任务/模型/图库 + 机器/设置弹窗）、SSE 事件总线分发与草稿持久化 |
-| [web/src/pages/Draw.jsx](./web/src/pages/Draw.jsx) | 绘图/视频/精修主表单、MOSS Base/SFT 切换、H3 路线切换、参数预警与批量提交 |
+| [web/src/pages/Draw.jsx](./web/src/pages/Draw.jsx) & [web/src/components/draw/](./web/src/components/draw/) | 绘图/视频/精修工作台编排壳层，搭配 `WorkflowCustomParamsPanel.jsx`（`ui_schema` 动态控件）、`H3VideoMatrixSection.jsx`、`RegionalComicSection.jsx`、`LoraMountPanel.jsx`、`MissingModelsNotice.jsx` 等组件 |
+| [web/src/components/CreativeStudioModal.jsx](./web/src/components/CreativeStudioModal.jsx) & [web/src/components/studio/](./web/src/components/studio/) | 四车间创作工坊弹窗壳层与模块化面板：`useCreativeStudioState.js`、`studioActions.js`、`CharacterBiblePanel.jsx`、`StoryboardDirectorPanel.jsx`、`ShotProductionPanel.jsx`、`FinalizerPanel.jsx`、`DramaVideoFinalizer.jsx`、`OrderedAssetChecklist.jsx`（配合 [web/src/creativeStudio.js](./web/src/creativeStudio.js) 与 [web/src/creative-studio.css](./web/src/creative-studio.css)） |
+| [web/src/components/CivitaiPanel.jsx](./web/src/components/CivitaiPanel.jsx) & [web/src/civitaiHelpers.js](./web/src/civitaiHelpers.js) | Civitai 在线搜索/解析/直拉面板、触发词切换辅助、API 代码示例构建器及全站移动端响应式样式 [web/src/civitai-mobile.css](./web/src/civitai-mobile.css) |
+| [web/src/components/Pickers.jsx](./web/src/components/Pickers.jsx) & [web/src/components/pickers/](./web/src/components/pickers/) | 模块化选择器套件：`WorkflowPicker.jsx`、`ModelPicker.jsx`、`LoraPicker.jsx`、`UpscalePicker.jsx`、`PromptParserModal.jsx`、`shared.jsx` |
+| [web/src/domain/](./web/src/domain/) & [web/src/taskData.js](./web/src/taskData.js) | 前端领域逻辑与工作流分类规则注册表：`workflowRegistry.js`（`registerWorkflowCategoryRule`、`normalizeWorkflowUiSchema`）、`taskFormatters.js`、`modelSyncState.js` |
+| [web/src/demo/](./web/src/demo/) & [web/src/demoApi.js](./web/src/demoApi.js) | 可插拔离线 Demo 路由表分发器：`router.js`（`createDemoRouter` / `registerDemoRoute`）、`coreRoutes.js`、`galleryTaskRoutes.js`、`oauthRoutes.js`、`studioRoutes.js` |
 | [web/src/pages/Tasks.jsx](./web/src/pages/Tasks.jsx) | 任务列表、实时状态、任务详情快照、耗时/CU 拆解、取消与一键复用 |
 | [web/src/pages/Models.jsx](./web/src/pages/Models.jsx) | 模型检索、家族/状态筛选、GPU 同步/批量同步/取消/清缓存、工作流管理与编辑器 |
 | [web/src/pages/Gallery.jsx](./web/src/pages/Gallery.jsx) | 项目文件夹侧栏/筛选、分页图库、详情弹窗（缩略图→高清预览→全屏原图）、批量操作、导入与视频拼接弹窗 |
@@ -168,7 +205,6 @@
 | [web/src/promptParser.js](./web/src/promptParser.js) | 混排文档多提示词批量解析器（支持 Markdown/代码围栏/参数表与防笔记污染） |
 | [web/src/promptBatchParams.js](./web/src/promptBatchParams.js) | 批量参数合并、MOSS Base/SFT 检测与参数警报规则 |
 | [web/src/h3Video.js](./web/src/h3Video.js) | H3 视频模式识别、分辨率与帧率选项及提交载荷构建 |
-| [web/src/taskData.js](./web/src/taskData.js) | 任务类型识别、工作流分类徽章、规格摘要、耗时与 CU 格式化 |
 | [ops/import_workflows.py](./ops/import_workflows.py) | 无第三方依赖的公开工作流批量导入脚本（支持 `--dry-run`） |
 | [ops/download_models.py](./ops/download_models.py) & [ops/deploy_llm.py](./ops/deploy_llm.py) | 无第三方依赖的终端 CLI：批量下载模型到 Drive（支持工作流缺模/Pack/HF-Mirror）、一键部署 LLM 并校验 `/v1/chat/completions` |
 | [ops/register_h3_ab.py](./ops/register_h3_ab.py) | 专项注册 H3 工作流并核对缺失 FL2VA 模型的脚本 |
@@ -191,14 +227,15 @@
 
 | 分组 | 端点 |
 | :--- | :--- |
-| 鉴权与设置 | `POST /api/auth/logout`、`GET/PATCH /api/settings`、`GET/POST /api/keys`、`DELETE /api/keys/{key_id}`、`GET /api/requests`、`GET /api/events` |
-| OAuth 独立授权 | `GET /api/oauth/status`、`GET/POST /api/oauth/colab/accounts`、`DELETE /api/oauth/colab/accounts/{account_id}`、`POST /api/oauth/colab/active`、`POST /api/oauth/{purpose}/start`、`POST /api/oauth/{purpose}/exchange`、`GET /api/oauth/{purpose}/callback`、`POST /api/oauth/{purpose}/import`、`POST /api/oauth/{purpose}/test`、`DELETE /api/oauth/{purpose}` |
-| 运行时 | `GET /api/runtime`、`GET /api/runtime/gpus`、`GET /api/runtime/logs`、`POST /api/runtime/start`、`POST /api/runtime/stop`、`POST /api/runtime/reset`、`POST /api/runtime/recover`、`POST /api/runtime/restart` |
-| LLM Studio | `GET /api/llm`、`GET /api/llm/deploy-script`、`POST /api/llm/start`、`POST /api/llm/stop`、`POST /api/llm/reset`、`POST /api/llm/recover`、`POST /api/llm/chat`、`ANY /api/llm/v1/*` |
-| 模型与工作流 | `GET /api/models`、`GET /api/models/catalog`、`GET /api/models/workflow-missing/{workflow_id}`、`GET/POST /api/models/downloads`、`POST /api/models/downloads/{task_id}/{cancel,retry}`、`POST /api/models/scan`、`PATCH/DELETE /api/models/{model_id}`、`POST /api/models/{model_id}/sync`、`POST /api/models/sync-batch`、`POST /api/models/{model_id}/sync/cancel`、`DELETE /api/models/{model_id}/cache`、`GET/POST /api/workflows`、`GET/DELETE /api/workflows/{workflow_id}`、`GET/POST/DELETE /api/presets` |
-| 任务与上传 | `GET/POST /api/tasks`、`GET /api/tasks/{task_id}`、`POST /api/tasks/{task_id}/cancel`、`POST/GET /api/uploads` |
+| 鉴权与设置 | `GET /api/health`、`GET /api/auth/status`、`POST /api/auth/login`、`POST /api/auth/logout`、`GET/PATCH /api/settings`、`GET/POST /api/keys`、`DELETE /api/keys/{key_id}`、`GET /api/requests`、`GET /api/events` |
+| OAuth 一键授权 | `GET /api/oauth/status`、`POST /api/oauth/client`、`GET /api/oauth/flows/{flow_id}`、`GET/POST /api/oauth/colab/accounts`、`DELETE /api/oauth/colab/accounts/{account_id}`、`POST /api/oauth/colab/active`、`POST /api/oauth/{purpose}/start`、`POST /api/oauth/{purpose}/exchange`、`GET /api/oauth/{purpose}/callback`、`POST /api/oauth/{purpose}/import`、`POST /api/oauth/{purpose}/test`、`DELETE /api/oauth/{purpose}` |
+| 运行时与额度 | `GET /api/runtime`、`GET /api/runtime/gpus`、`GET /api/runtime/logs`、`POST /api/runtime/start`、`POST /api/runtime/stop`、`POST /api/runtime/reset`、`POST /api/runtime/recover`、`POST /api/runtime/restart`、`GET /api/cu/summary`、`POST /api/cu/reset-totals` |
+| LLM Studio | `GET /api/llm/presets`、`GET /api/llm/runtime`、`GET /api/llm/runtime/gpus`、`GET /api/llm/runtime/logs`、`PATCH /api/llm/config`、`POST /api/llm/runtime/{start,stop,reset,restart}`、`GET /api/llm/deploy-script`、`ANY /api/llm/v1/*` |
+| 模型、Civitai 与工作流 | `GET /api/models`、`GET /api/loras`、`GET /api/civitai/search`、`POST /api/civitai/resolve`、`POST /api/civitai/pull`、`GET /api/models/catalog`、`GET /api/models/workflow-missing/{workflow_id}`、`GET/POST /api/models/downloads`、`POST /api/models/downloads/{job_id}/{cancel,retry}`、`DELETE /api/models/downloads/{job_id}`、`POST /api/models/scan`、`PATCH/DELETE /api/models/{model_id}`、`POST /api/models/{model_id}/sync`、`POST /api/models/sync-batch`、`POST /api/models/{model_id}/sync/cancel`、`DELETE /api/models/{model_id}/cache`、`GET/POST /api/workflows`、`POST /api/workflows/sync-defaults`、`GET/DELETE /api/workflows/{workflow_id}`、`GET /api/seedvr2/catalog`、`GET/POST /api/presets`、`DELETE /api/presets/{preset_id}` |
+| 任务与上传 | `GET/POST /api/tasks`、`GET /api/tasks/{task_id}`、`POST /api/tasks/{task_id}/cancel`、`POST /api/uploads`、`GET /api/uploads/{filename}` |
 | 图库与媒体 | `GET /api/gallery`、`GET/POST /api/gallery/projects`、`PATCH/DELETE /api/gallery/projects/{project_name}`、`POST /api/gallery/sync`、`POST /api/gallery/prune-local`、`POST /api/gallery/import`、`POST /api/gallery/batch`、`POST /api/gallery/concat`、`GET/PATCH/DELETE /api/gallery/{id}`、`GET /api/gallery/{id}/thumbnail`、`GET /api/gallery/{id}/preview`、`GET /api/gallery/{id}/download`、`GET /api/gallery/{id}/media`、`POST /api/gallery/{id}/extract-frame`、`POST /api/gallery/{id}/archive` |
-| OpenAI & ComfyUI | `GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`、`ANY /comfy/{path}`、`WS /comfy/ws` |
+| OpenAI & ComfyUI | `GET /v1/models`、`GET /v1/models/{model_id}`、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`、`POST /v1/responses`、`POST /v1/responses/input_tokens`、`POST /v1/images/generations`、`POST /v1/images/edits`、`ANY /comfy/{path}`、`WS /comfy/ws` |
+| 创作工坊与插件扩展 | `GET /api/studio/blueprints`、`POST /api/studio/storyboard`、`POST /api/studio/stage-upload`、`POST /api/studio/compose-page`、`POST /api/studio/export-booklet`、`GET /api/extensions`、`POST /api/extensions/reload`、`ANY /api/ext/{plugin_id}/*` |
 
 ### 4.3 SQLite 存储结构（`data/studio.sqlite3`）
 

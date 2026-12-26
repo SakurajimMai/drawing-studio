@@ -111,9 +111,9 @@ export function compileMossLayout(draft) {
   });
 }
 
-function unwrapJsonString(raw) {
-  if (!raw || typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
+export function unwrapJsonString(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return (fenced ? fenced[1] : trimmed).trim();
 }
@@ -491,6 +491,207 @@ export const MOSS_LAYOUT_PRESETS = [
         caption: 'Bold slanted cream comic caption banner anchored cleanly inside top-right corner of the bottom crimson panel.',
         text: '夜色已深——',
         box: [0.56, 0.69, 0.92, 0.81],
+      },
+    ],
+  },
+  {
+    id: 'manga-rtl-5',
+    label: '日漫右起叙事五格',
+    canvas: 'multi_panel',
+    meta: ['manga', 'right-to-left', 'doujinshi'],
+    caption: 'Authentic Japanese B5 right-to-left 5-panel monochrome screentone manga page with crisp black G-pen panel borders, clean white gutters, speed lines, and rounded vertical speech bubbles.',
+    items: [
+      {
+        label: 'object',
+        caption: 'Top-right opening establishing panel (read 1st): wide atmospheric view of rain-washed rooftop at dusk with dramatic clouds and crisp ink halftone shading.',
+        box: [0.44, 0.03, 0.96, 0.28],
+      },
+      {
+        label: 'character',
+        caption: 'Top-left reaction panel (read 2nd): medium close-up of heroine turning sharply with windblown hair and crisp screentone shadows.',
+        box: [0.04, 0.03, 0.40, 0.28],
+      },
+      {
+        label: 'character',
+        caption: 'Middle-right dialogue panel (read 3rd): waist-up dynamic pose reaching toward sword hilt with expressive ink crosshatching.',
+        box: [0.52, 0.31, 0.96, 0.62],
+      },
+      {
+        label: 'text',
+        caption: 'Clean white vertical rounded manga speech bubble inside upper-right of middle-right panel with crisp black ink lettering.',
+        text: '别过来！',
+        box: [0.76, 0.33, 0.94, 0.47],
+      },
+      {
+        label: 'object',
+        caption: 'Middle-left insert detail panel (read 4th): extreme close-up of trembling fingertips and glowing talisman seal.',
+        box: [0.04, 0.31, 0.48, 0.62],
+      },
+      {
+        label: 'character',
+        caption: 'Bottom full-width climax panel (read 5th): dramatic low-angle wide action frame with radial speed lines and intense eye contact.',
+        box: [0.04, 0.65, 0.96, 0.97],
+      },
+    ],
+  },
+  {
+    id: 'comic-4koma',
+    label: '起承转合经典四格',
+    canvas: 'multi_panel',
+    meta: ['4koma', 'comic strip', 'manga'],
+    caption: 'Classic vertical 4-koma comic strip page with four stacked crisp black-bordered rectangular panels on clean white paper, expressive anime expressions, and clear comedic timing.',
+    items: [
+      {
+        label: 'character',
+        caption: 'Panel 1 (Ki - Setup): cheerful anime protagonist holding a mysterious sealed bento box in a sunlit classroom.',
+        box: [0.06, 0.03, 0.94, 0.24],
+      },
+      {
+        label: 'character',
+        caption: 'Panel 2 (Sho - Development): protagonist leaning closer with sparkling curious eyes while untying the ribbon.',
+        box: [0.06, 0.27, 0.94, 0.48],
+      },
+      {
+        label: 'character',
+        caption: 'Panel 3 (Ten - Twist): dramatic shock close-up with comic sweatdrop and radial impact lines as bright golden light erupts from inside.',
+        box: [0.06, 0.51, 0.94, 0.72],
+      },
+      {
+        label: 'text',
+        caption: 'Spiky white-and-black comic burst exclamation bubble at upper right of the twist panel.',
+        text: '诶？！',
+        box: [0.70, 0.53, 0.92, 0.63],
+      },
+      {
+        label: 'character',
+        caption: 'Panel 4 (Ketsu - Punchline): deadpan chibi reaction shot calmly closing the lid back while background friend stares.',
+        box: [0.06, 0.75, 0.94, 0.97],
+      },
+    ],
+  },
+  {
+    id: 'webtoon-vertical-3',
+    label: '条漫竖屏呼吸感三镜',
+    canvas: 'multi_panel',
+    meta: ['webtoon', 'vertical scroll', 'full color'],
+    caption: 'Modern full-color vertical scrolling webtoon page with generous white breathing space between three cinematic widescreen-ratio story frames and soft atmospheric glow.',
+    items: [
+      {
+        label: 'object',
+        caption: 'Upper establishing frame floating in clean white margin: glowing twilight train station platform with drifting cherry blossoms.',
+        box: [0.06, 0.03, 0.94, 0.29],
+      },
+      {
+        label: 'text',
+        caption: 'Minimalist floating narration text centered cleanly in the white webtoon gutter space between first and second frame.',
+        text: '那是我最后一次见到他的背影。',
+        box: [0.14, 0.32, 0.86, 0.37],
+      },
+      {
+        label: 'character',
+        caption: 'Center emotional medium close-up frame: protagonist looking back over shoulder under warm sunset rim light, soft depth of field.',
+        box: [0.06, 0.40, 0.94, 0.68],
+      },
+      {
+        label: 'character',
+        caption: 'Lower cliffhanger extreme close-up frame focusing on glistening eyes and parted lips with dramatic lighting.',
+        box: [0.06, 0.73, 0.94, 0.97],
+      },
+    ],
+  },
+  {
+    id: 'comic-duel-diagonal',
+    label: '双人对峙热血分镜',
+    canvas: 'multi_panel',
+    meta: ['comic', 'action', 'dual character'],
+    caption: 'High-impact dual-character confrontation comic page with split opposing close-up panels above a wide dynamic clash panel, crisp ink speedlines.',
+    items: [
+      {
+        label: 'character',
+        caption: 'Top-left confrontation panel: fierce silver-haired swordswoman glaring right with glowing crimson aura and raised blade.',
+        box: [0.04, 0.04, 0.48, 0.45],
+      },
+      {
+        label: 'character',
+        caption: 'Top-right opposing confrontation panel: calm dark-haired rival glaring left with icy blue lighting and composed smirk.',
+        box: [0.52, 0.04, 0.96, 0.45],
+      },
+      {
+        label: 'text',
+        caption: 'Bold metallic impact sound effect slicing across the center intersection between the two rivals.',
+        text: '铮——！！',
+        box: [0.34, 0.42, 0.66, 0.53],
+      },
+      {
+        label: 'character',
+        caption: 'Bottom wide collision panel: full-body dynamic clash of both fighters amidst flying sparks and dramatic perspective lines.',
+        box: [0.04, 0.50, 0.96, 0.96],
+      },
+    ],
+  },
+  {
+    id: 'doujin-b5-cover',
+    label: '同人志 B5 刊物封面',
+    canvas: 'single',
+    meta: ['doujinshi cover', 'editorial', 'illustration'],
+    caption: 'Print-ready B5 doujinshi book cover illustration with refined Japanese indie publication typography, luminous painterly anime art, and crisp circle imprint badge.',
+    items: [
+      {
+        label: 'text',
+        caption: 'Elegant high-contrast serif doujinshi book title logo across upper sky negative space with subtle accent rule.',
+        text: '星屑の残響\nAFTERGLOW NOTE',
+        box: [0.08, 0.05, 0.92, 0.21],
+      },
+      {
+        label: 'character',
+        caption: 'expressive main heroine centerpiece illustration in detailed layered outfit holding a sketchbook under dappled sunlit clouds.',
+        box: [0.10, 0.19, 0.90, 0.91],
+      },
+      {
+        label: 'text',
+        caption: 'Clean small indie doujin circle name badge and event tag tucked neatly in bottom-left corner.',
+        text: 'SUMMER SPECIAL · CIRCLE STUDIO',
+        box: [0.08, 0.92, 0.62, 0.97],
+      },
+    ],
+  },
+  {
+    id: 'char-turnaround-sheet',
+    label: '角色三视图设定卡',
+    canvas: 'collage',
+    meta: ['character sheet', 'turnaround', 'reference'],
+    caption: 'Clean anime character design reference sheet on neutral light studio grid background featuring full-body front and back views alongside three facial expression callouts.',
+    items: [
+      {
+        label: 'text',
+        caption: 'Clean dark sans-serif character profile header banner at top left.',
+        text: 'CHARACTER DESIGN SHEET · 角色设定表',
+        box: [0.04, 0.03, 0.64, 0.10],
+      },
+      {
+        label: 'character',
+        caption: 'Full-body standing front view of the protagonist with symmetrical clear costume details, flat even model-sheet lighting.',
+        box: [0.04, 0.13, 0.35, 0.95],
+      },
+      {
+        label: 'character',
+        caption: 'Full-body standing back view of the same protagonist showing hair length, cape/coat back pattern and footwear.',
+        box: [0.37, 0.13, 0.67, 0.95],
+      },
+      {
+        label: 'character',
+        caption: 'Top-right expression inset box: close-up head portrait showing gentle warm smile.',
+        box: [0.70, 0.13, 0.96, 0.38],
+      },
+      {
+        label: 'character',
+        caption: 'Middle-right expression inset box: close-up head portrait showing focused serious battle gaze.',
+        box: [0.70, 0.41, 0.96, 0.66],
+      },
+      {
+        label: 'character',
+        caption: 'Bottom-right expression inset box: close-up head portrait showing surprised flustered blush.',
+        box: [0.70, 0.69, 0.96, 0.95],
       },
     ],
   },

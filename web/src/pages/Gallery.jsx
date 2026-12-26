@@ -2,15 +2,14 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Search, Heart, Upload, Download, Trash2, Check, Maximize2, Copy, Play,
   RefreshCw, ArrowUpRight, SlidersHorizontal, Film, Folder, FolderPlus, Pencil,
-  ChevronLeft, ChevronRight, ChevronDown, ChevronUp, CloudDownload,
+  ChevronDown, ChevronUp, CloudDownload,
 } from 'lucide-react';
 import { api, post, patch, remove, enc, download, saveBlobDownload } from '../api';
-import { Button, IconButton, Field, Empty, ErrorBox, Modal, words, Fold } from '../ui';
+import { Button, IconButton, Field, Empty, ErrorBox, Modal, words, Fold, PaginationBar } from '../ui';
 import { UpscaleModal, VideoSeedVR2Modal, baseUpscale } from '../components/Pickers';
 import MediaPreview, { isVideo } from '../components/MediaPreview';
 import {
   UNASSIGNED_PROJECT,
-  buildPageNumbers,
   normalizeGalleryResponse,
   projectLabel,
 } from '../galleryPagination';
@@ -298,8 +297,6 @@ export default function Gallery({
       setBusy(false);
     }
   };
-
-  const pageNumbers = buildPageNumbers(page, totalPages);
 
   return (
     <div className="stack">
@@ -596,50 +593,30 @@ export default function Gallery({
       )}
 
       {total > 0 && (
-        <div className="pagination-bar" aria-label="图库分页">
-          <span className="muted small">
-            共 {total} 项 · 第 {page} / {totalPages} 页
-          </span>
-          <div className="page-numbers">
-            <Button className="mini-btn" disabled={page <= 1 || loading} onClick={() => changePage(page - 1)}>
-              <ChevronLeft size={14} />
-              上一页
-            </Button>
-            {pageNumbers.map((item, idx) =>
-              item === '...' ? (
-                <span key={`e-${idx}`} className="page-ellipsis">…</span>
-              ) : (
-                <button
-                  key={item}
-                  type="button"
-                  className={`page-btn ${item === page ? 'selected' : ''}`}
-                  disabled={loading}
-                  onClick={() => changePage(item)}
-                >
-                  {item}
-                </button>
-              ),
-            )}
-            <Button className="mini-btn" disabled={page >= totalPages || loading} onClick={() => changePage(page + 1)}>
-              下一页
-              <ChevronRight size={14} />
-            </Button>
-          </div>
-          <label className="row" style={{ gap: '6px' }}>
-            <span className="muted small">每页</span>
-            <select
-              aria-label="每页数量"
-              className="page-size-select"
-              value={limit}
-              onChange={e => {
-                setLimit(Number(e.target.value));
-                setPage(1);
-              }}
-            >
-              {[24, 36, 48, 72].map(n => <option key={n} value={n}>{n} 项</option>)}
-            </select>
-          </label>
-        </div>
+        <PaginationBar
+          ariaLabel="图库分页"
+          summary={`共 ${total} 项 · 第 ${page} / ${totalPages} 页`}
+          page={page}
+          totalPages={totalPages}
+          disabled={loading}
+          onPageChange={changePage}
+          trailing={(
+            <label className="row" style={{ gap: '6px' }}>
+              <span className="muted small">每页</span>
+              <select
+                aria-label="每页数量"
+                className="page-size-select"
+                value={limit}
+                onChange={e => {
+                  setLimit(Number(e.target.value));
+                  setPage(1);
+                }}
+              >
+                {[24, 36, 48, 72].map(n => <option key={n} value={n}>{n} 项</option>)}
+              </select>
+            </label>
+          )}
+        />
       )}
 
       {detail && (

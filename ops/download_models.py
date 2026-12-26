@@ -28,13 +28,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--workflow', help='下载指定工作流当前缺失的所有模型（workflow_id）')
     p.add_argument('--catalog', help='按逗号分隔的目录模型 ID 批量下载')
     p.add_argument('--url', help='自定义 HuggingFace / Civitai / HTTPS 直链')
+    p.add_argument('--civitai', action='append', default=[], metavar='URL_OR_ID', help='从 Civitai 解析并拉取模型/LoRA（支持链接、AIR URN 或 ID，可重复指定多次）')
     p.add_argument('--hf', help='自定义 HF 文件：<owner/repo>:<repo_path>（可选追加 @revision）')
     p.add_argument('--kind', help='目标 Drive 子目录（如 diffusion_models / loras / text_encoders / vae / seedvr2 / llm）')
     p.add_argument('--filename', help='保存文件名（含扩展名）')
     p.add_argument('--mode', choices=['auto', 'server', 'colab'], default='auto', help='传输模式：auto / server（零盘直传 0 CU） / colab（机房极速）')
     p.add_argument('--hf-mirror', action='store_true', help='使用 hf-mirror.com 镜像加速下载')
-    p.add_argument('--hf-token', default=os.environ.get('HF_TOKEN', ''), help='Hugging Face Token（仅当次生效，不落盘）')
-    p.add_argument('--civitai-token', default=os.environ.get('CIVITAI_TOKEN', ''), help='Civitai Token（仅当次生效，不落盘）')
+    p.add_argument('--hf-token', default=(os.environ.get('HF_TOKEN') or os.environ.get('DRAWING_HF_TOKEN') or ''), help='Hugging Face Token（仅当次生效，不落盘）')
+    p.add_argument('--civitai-token', default=(os.environ.get('CIVITAI_API_TOKEN') or os.environ.get('DRAWING_CIVITAI_TOKEN') or os.environ.get('CIVITAI_TOKEN') or ''), help='Civitai API Token（仅当次生效；未传时自动复用服务端已保存配置）')
     p.add_argument('--no-gpu-cache', action='store_true', help='Colab 模式下仅传至 Drive，不同时写入 ComfyUI 目录')
     p.add_argument('--wait', action='store_true', help='持续打印进度并等待所有加入队列的任务完成')
     return p
@@ -97,17 +98,46 @@ def main(argv: list[str] | None = None) -> int:
         if args.filename:
             body['filename'] = args.filename
 
-        if not any(body.get(k) for k in ('pack_id', 'workflow_id', 'catalog_ids', 'url', 'repo_id')):
+        civitai_inputs = [str(x).strip() for x in (args.civitai or []) if str(x).strip()]
+        has_standard_dl = any(body.get(k) for k in ('pack_id', 'workflow_id', 'catalog_ids', 'url', 'repo_id'))
+
+        if not civitai_inputs and not has_standard_dl:
             parser.print_help()
             return 0
 
-        _, res = client.request('POST', '/api/models/downloads', json_body=body)
-        jobs = res.get('jobs') or []
-        manual = res.get('manual') or []
-        for j in jobs:
-            print(f"[Enqueued] {j['id']} | {j['mode']} | {j['kind']}/{j['filename']}")
-        for m in manual:
-            print(f"[Manual] {m['kind']}/{m['filename']}: {m.get('hint')}")
+        jobs = []
+        manual = []
+
+        for idx, civ_input in enumerate(civitai_inputs):
+            pull_body: dict = {
+                'input': civ_input,
+                'mode': args.mode,
+                'also_cache_gpu': not bool(args.no_gpu_cache),
+            }
+            if args.civitai_token:
+                pull_body['civitai_token'] = args.civitai_token
+            if args.kind:
+                pull_body['kind'] = args.kind
+            if args.filename and len(civitai_inputs) == 1:
+                pull_body['filename'] = args.filename
+            _, pull_res = client.request('POST', '/api/civitai/pull', json_body=pull_body)
+            job = pull_res.get('job') or {}
+            resolved = pull_res.get('resolved') or {}
+            if job:
+                jobs.append(job)
+                trig = ', '.join(resolved.get('trigger_words') or [])
+                extra_meta = f" | family={resolved.get('family') or '-'}" + (f" | triggers=[{trig}]" if trig else '')
+                print(f"[Civitai Pull] {job['id']} | {job['mode']} | {job['kind']}/{job['filename']}{extra_meta}")
+
+        if has_standard_dl:
+            _, res = client.request('POST', '/api/models/downloads', json_body=body)
+            std_jobs = res.get('jobs') or []
+            manual = res.get('manual') or []
+            for j in std_jobs:
+                jobs.append(j)
+                print(f"[Enqueued] {j['id']} | {j['mode']} | {j['kind']}/{j['filename']}")
+            for m in manual:
+                print(f"[Manual] {m['kind']}/{m['filename']}: {m.get('hint')}")
 
         if not args.wait or not jobs:
             return 0

@@ -1,15 +1,19 @@
 """Verified public model catalog, workflow missing-model resolver, and source URL parser."""
 from __future__ import annotations
 
+import copy
+import inspect
 import re
 from pathlib import PurePosixPath
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .drive import KINDS, MODEL_EXT
-from .workflows import SEEDVR2_MODELS
+from .workflows import MODEL_LOADERS, SEEDVR2_MODELS
 
 DEFAULT_HF_ENDPOINT = 'https://huggingface.co'
 HF_MIRROR_ENDPOINT = 'https://hf-mirror.com'
+HF_HOSTS = frozenset({'huggingface.co', 'www.huggingface.co', 'hf-mirror.com'})
+CIVITAI_HOSTS = frozenset({'civitai.com', 'www.civitai.com', 'civitai.green', 'civitai.red', 'www.civitai.red'})
 
 
 def normalize_hf_endpoint(endpoint: str | None = None, *, use_mirror: bool = False) -> str:
@@ -670,7 +674,8 @@ def _build_catalog_models() -> list[dict]:
     return items
 
 
-CATALOG_MODELS: list[dict] = _build_catalog_models()
+_BUILTIN_CATALOG_MODELS: list[dict] = _build_catalog_models()
+CATALOG_MODELS: list[dict] = copy.deepcopy(_BUILTIN_CATALOG_MODELS)
 _BY_ID = {m['id']: m for m in CATALOG_MODELS}
 _BY_FILENAME = {}
 for _m in CATALOG_MODELS:
@@ -762,7 +767,167 @@ MODEL_PACKS = [
         'model_ids': ['essay-humanizer-v2-4b-q8', 'essay-humanizer-v2-9b-q4'],
     },
 ]
+_BUILTIN_MODEL_PACKS: list[dict] = copy.deepcopy(MODEL_PACKS)
 _PACK_MAP = {p['id']: p for p in MODEL_PACKS}
+
+_CUSTOM_CATALOG_ITEMS: dict[str, dict] = {}
+_CUSTOM_MODEL_PACKS: dict[str, dict] = {}
+_CUSTOM_URL_PARSERS: dict[str, object] = {}
+
+
+def _rebuild_catalog_indexes() -> None:
+    merged_models: list[dict] = []
+    seen_ids: set[str] = set()
+    for base_item in _BUILTIN_CATALOG_MODELS:
+        mid = base_item['id']
+        seen_ids.add(mid)
+        merged_models.append(copy.deepcopy(_CUSTOM_CATALOG_ITEMS.get(mid, base_item)))
+    for mid, custom_item in _CUSTOM_CATALOG_ITEMS.items():
+        if mid not in seen_ids:
+            merged_models.append(copy.deepcopy(custom_item))
+
+    CATALOG_MODELS[:] = merged_models
+    _BY_ID.clear()
+    _BY_FILENAME.clear()
+    for m in CATALOG_MODELS:
+        _BY_ID[m['id']] = m
+    # Index custom items first so explicit extension overrides win filename lookups cleanly
+    for m in _CUSTOM_CATALOG_ITEMS.values():
+        _BY_FILENAME.setdefault(m['filename'], m)
+        if m.get('repo_path'):
+            _BY_FILENAME.setdefault(PurePosixPath(m['repo_path']).name, m)
+    for m in CATALOG_MODELS:
+        _BY_FILENAME.setdefault(m['filename'], m)
+        if m.get('repo_path'):
+            _BY_FILENAME.setdefault(PurePosixPath(m['repo_path']).name, m)
+
+    merged_packs: list[dict] = []
+    seen_pack_ids: set[str] = set()
+    for base_pack in _BUILTIN_MODEL_PACKS:
+        pid = base_pack['id']
+        seen_pack_ids.add(pid)
+        merged_packs.append(copy.deepcopy(_CUSTOM_MODEL_PACKS.get(pid, base_pack)))
+    for pid, custom_pack in _CUSTOM_MODEL_PACKS.items():
+        if pid not in seen_pack_ids:
+            merged_packs.append(copy.deepcopy(custom_pack))
+
+    MODEL_PACKS[:] = merged_packs
+    _PACK_MAP.clear()
+    for p in MODEL_PACKS:
+        _PACK_MAP[p['id']] = p
+
+
+def register_catalog_item(item: dict) -> dict:
+    """Register or override a downloadable model entry in the global catalog."""
+    if not isinstance(item, dict):
+        raise ValueError('catalog item 须为对象')
+    ident = str(item.get('id') or '').strip()
+    if not ident:
+        raise ValueError('catalog item 缺少 id')
+
+    repo_id = str(item.get('repo_id') or '').strip()
+    repo_path = str(item.get('repo_path') or '').strip()
+    url = str(item.get('url') or '').strip()
+    filename = str(item.get('filename') or '').strip()
+    if not filename and repo_path:
+        filename = PurePosixPath(repo_path).name
+    if not filename and url:
+        filename = unquote(PurePosixPath(urlsplit(url).path or '').name)
+    if not filename:
+        raise ValueError(f'catalog item {ident} 缺少 filename')
+
+    kind = str(item.get('kind') or '').strip() or _infer_kind_from_filename_or_path(repo_path or filename)
+    default_cat = (
+        'llm'
+        if kind == 'llm'
+        else 'video'
+        if kind in ('seedvr2', 'vfi_models', 'latent_upscale_models')
+        else 'image'
+    )
+    category = str(item.get('category') or default_cat).strip()
+    family = str(item.get('family') or 'Custom').strip()
+    name = str(item.get('name') or item.get('label') or ident).strip()
+    revision = str(item.get('revision') or 'main').strip() or 'main'
+    source_type = str(
+        item.get('source_type')
+        or ('huggingface' if repo_id else 'civitai' if 'civitai.' in url.lower() else 'url')
+    ).strip()
+
+    built = _entry(
+        ident,
+        name,
+        filename,
+        kind,
+        category,
+        family,
+        repo_id=repo_id,
+        repo_path=repo_path or filename,
+        revision=revision,
+        url=url,
+        source_type=source_type,
+        approx_gb=float(item.get('approx_gb') or 0.0),
+        sha256=str(item.get('sha256') or '').strip(),
+        requires_token=bool(item.get('requires_token', False)),
+        recommended=bool(item.get('recommended', False)),
+        notes=str(item.get('notes') or item.get('description') or '').strip(),
+        tags=[str(t) for t in (item.get('tags') or []) if str(t).strip()],
+    )
+    extra = {k: copy.deepcopy(v) for k, v in item.items() if k not in built}
+    normalized = {**extra, **built, 'builtin': False}
+    _CUSTOM_CATALOG_ITEMS[ident] = normalized
+    _rebuild_catalog_indexes()
+    return copy.deepcopy(normalized)
+
+
+def register_model_pack(pack_id: str, pack: dict) -> dict:
+    """Register or override a one-click model bundle pack."""
+    if not isinstance(pack, dict):
+        raise ValueError('model pack 须为对象')
+    pid = str(pack_id or pack.get('id') or '').strip()
+    if not pid:
+        raise ValueError('model pack 缺少 pack_id')
+    raw_ids = pack.get('model_ids') if pack.get('model_ids') is not None else pack.get('models') or []
+    if not isinstance(raw_ids, (list, tuple)):
+        raise ValueError(f'model pack {pid} 的 model_ids 须为数组')
+    normalized = {
+        **copy.deepcopy(pack),
+        'id': pid,
+        'name': str(pack.get('name') or pack.get('label') or pid).strip(),
+        'category': str(pack.get('category') or 'image').strip(),
+        'description': str(pack.get('description') or '').strip(),
+        'model_ids': [str(m).strip() for m in raw_ids if str(m).strip()],
+        'builtin': False,
+    }
+    _CUSTOM_MODEL_PACKS[pid] = normalized
+    _rebuild_catalog_indexes()
+    return copy.deepcopy(normalized)
+
+
+def register_url_source_parser(name: str, fn) -> None:
+    """Register a custom model source URL parser `(url, ...) -> dict | None`."""
+    clean_name = str(name or '').strip()
+    if not clean_name:
+        raise ValueError('url source parser name 不能为空')
+    if not callable(fn):
+        raise TypeError('url source parser fn 须为可调用函数')
+    _CUSTOM_URL_PARSERS[clean_name] = fn
+
+
+def clear_custom_catalog_extensions() -> None:
+    """Remove all dynamically registered catalog items, model packs, and URL parsers."""
+    _CUSTOM_CATALOG_ITEMS.clear()
+    _CUSTOM_MODEL_PACKS.clear()
+    _CUSTOM_URL_PARSERS.clear()
+    _rebuild_catalog_indexes()
+
+
+def list_registered_extensions() -> dict:
+    """Return a JSON-serializable snapshot of registered catalog extensions."""
+    return {
+        'catalog_items': [copy.deepcopy(v) for v in _CUSTOM_CATALOG_ITEMS.values()],
+        'model_packs': [copy.deepcopy(v) for v in _CUSTOM_MODEL_PACKS.values()],
+        'url_source_parsers': list(_CUSTOM_URL_PARSERS.keys()),
+    }
 
 
 def lookup_catalog_model(key_or_filename: str) -> dict | None:
@@ -823,6 +988,9 @@ def get_catalog(installed_models: list[dict] | None = None) -> dict:
             'installed_count': len(p['model_ids']) - missing_count,
         })
     return {'models': models, 'packs': packs}
+
+
+get_model_catalog = get_catalog
 
 
 _MODEL_INPUT_KIND_HINTS = {
@@ -887,7 +1055,8 @@ def resolve_workflow_downloads(workflow_record: dict, installed_models: list[dic
                 downloadable.append(entry)
                 continue
 
-            suggested_kind = 'seedvr2' if 'SeedVR2' in ct else _MODEL_INPUT_KIND_HINTS.get(key, 'other')
+            registered_kind = (MODEL_LOADERS.get(ct) or {}).get(key)
+            suggested_kind = registered_kind or ('seedvr2' if 'SeedVR2' in ct else _MODEL_INPUT_KIND_HINTS.get(key, 'other'))
             if suggested_kind not in KINDS:
                 suggested_kind = 'other'
             manual.append({
@@ -931,15 +1100,47 @@ def _infer_kind_from_filename_or_path(path_str: str) -> str:
     return 'checkpoints'
 
 
+def _invoke_custom_url_parser(fn, raw: str, *, hf_endpoint: str | None, use_mirror: bool):
+    try:
+        sig = inspect.signature(fn)
+        accepts_kwargs = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD or p.name in ('hf_endpoint', 'use_mirror')
+            for p in sig.parameters.values()
+        )
+        if accepts_kwargs:
+            return fn(raw, hf_endpoint=hf_endpoint, use_mirror=use_mirror)
+        return fn(raw)
+    except (ValueError, TypeError):
+        return fn(raw)
+
+
 def parse_model_source_url(url: str, *, hf_endpoint: str | None = None, use_mirror: bool = False) -> dict:
     raw = str(url or '').strip()
     if not raw:
         raise ValueError('下载链接不能为空')
+
+    for parser_name, parser_fn in list(_CUSTOM_URL_PARSERS.items()):
+        parsed = _invoke_custom_url_parser(parser_fn, raw, hf_endpoint=hf_endpoint, use_mirror=use_mirror)
+        if isinstance(parsed, dict):
+            resolved_url = str(parsed.get('url') or raw).strip()
+            fallback_name = unquote(PurePosixPath(urlsplit(resolved_url).path or '').name)
+            fname = str(parsed.get('filename') or fallback_name).strip()
+            return {
+                'source_type': str(parsed.get('source_type') or parser_name),
+                'repo_id': str(parsed.get('repo_id') or ''),
+                'repo_path': str(parsed.get('repo_path') or ''),
+                'revision': str(parsed.get('revision') or ''),
+                'filename': fname,
+                'kind': str(parsed.get('kind') or _infer_kind_from_filename_or_path(fname or resolved_url)),
+                **parsed,
+                'url': resolved_url,
+            }
+
     parts = urlsplit(raw)
     host = (parts.hostname or '').lower()
 
     # HuggingFace / hf-mirror blob or resolve URL: /<owner>/<repo>/(blob|resolve|raw)/<rev>/<path>
-    if host in {'huggingface.co', 'hf-mirror.com', 'www.huggingface.co'}:
+    if host in HF_HOSTS:
         m = re.match(r'^/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:blob|resolve|raw)/([^/]+)/(.+)$', parts.path)
         if not m:
             raise ValueError('Hugging Face 文件链接格式应为 https://huggingface.co/<owner>/<repo>/resolve|blob/<branch>/<path>')
@@ -960,33 +1161,44 @@ def parse_model_source_url(url: str, *, hf_endpoint: str | None = None, use_mirr
         }
 
     # Civitai model / download URL
-    if host in {'civitai.com', 'www.civitai.com'}:
-        dl_match = re.match(r'^/api/download/models/(\d+)$', parts.path)
+    if host in CIVITAI_HOSTS:
+        def _civitai_source(target_url: str, filename: str = '', mid: int | None = None, vid: int | None = None) -> dict:
+            return {
+                'source_type': 'civitai',
+                'repo_id': '',
+                'repo_path': '',
+                'revision': '',
+                'filename': filename,
+                'kind': 'loras',
+                'url': target_url,
+                'civitai_model_id': mid,
+                'civitai_version_id': vid,
+            }
+
+        dl_match = re.match(r'^/api/download/models/(\d+)/?$', parts.path)
         if dl_match:
             vid = dl_match.group(1)
-            return {
-                'source_type': 'civitai',
-                'repo_id': '',
-                'repo_path': '',
-                'revision': '',
-                'filename': f'civitai_model_{vid}.safetensors',
-                'kind': 'loras',
-                'url': f'https://civitai.com/api/download/models/{vid}',
-            }
+            return _civitai_source(
+                f'https://civitai.com/api/download/models/{vid}',
+                filename=f'civitai_model_{vid}.safetensors',
+                vid=int(vid),
+            )
         qs = parse_qs(parts.query)
         vid_list = qs.get('modelVersionId') or []
+        page_match = re.match(r'^/models/(\d+)(?:/[^/?#]*)?/?$', parts.path)
         if vid_list and vid_list[0].isdigit():
             vid = vid_list[0]
-            return {
-                'source_type': 'civitai',
-                'repo_id': '',
-                'repo_path': '',
-                'revision': '',
-                'filename': f'civitai_model_{vid}.safetensors',
-                'kind': 'loras',
-                'url': f'https://civitai.com/api/download/models/{vid}',
-            }
-        raise ValueError('Civitai 链接请使用模型下载接口 https://civitai.com/api/download/models/<version_id> 或带 ?modelVersionId= 的页面链接')
+            mid = int(page_match.group(1)) if page_match else None
+            return _civitai_source(
+                f'https://civitai.com/api/download/models/{vid}',
+                filename=f'civitai_model_{vid}.safetensors',
+                mid=mid,
+                vid=int(vid),
+            )
+        if page_match:
+            mid = int(page_match.group(1))
+            return _civitai_source(f'https://civitai.com/models/{mid}', mid=mid)
+        raise ValueError('Civitai 链接请使用模型页面 https://civitai.com/models/<model_id> 或下载接口 https://civitai.com/api/download/models/<version_id>')
 
     # Generic HTTPS/HTTP URL
     path_name = unquote(PurePosixPath(parts.path or '').name)

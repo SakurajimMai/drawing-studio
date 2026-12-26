@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Cpu, Power, ArrowUpRight, RefreshCw, Check, Terminal, RotateCcw, Coins } from 'lucide-react';
 import { api, list, post, enc } from '../api';
 import { Button, ErrorBox, Field, Section, Status, Fold, TaskStatus, TaskProgress, isTaskActive } from '../ui';
@@ -7,18 +7,10 @@ import {
   HIGH_RAM_FIXED_GPUS,
   isHighRamToggleableGpu,
   effectiveGpuVramGb,
+  DRAW_GPU_HINTS,
+  resolveColabAccounts,
 } from '../machineState';
 import { taskTitle, taskTypeBadge, taskCostDisplay, formatCu } from '../taskData';
-
-const GPU_HINTS = {
-  G4: '96 GB 显存 · 177 GB 内存 · 视频与精修首推',
-  H100: '80 GB 显存 · 230 GB 内存 · 旗舰算力',
-  A100_80GB: '80 GB 显存 · 167 GB 内存 · 超大容量',
-  A100: '40 GB 显存（高内存升至 80 GB） · 均衡高速',
-  L4: '24 GB 显存 · 53 GB 内存 · 轻量高性价比',
-  V100: '16 GB 显存 · 经典高速',
-  T4: '16 GB 显存 · 13 / 51 GB 内存 · 入门测试',
-};
 
 const DEFAULT_FALLBACK_ORDER = ['G4', 'H100', 'A100', 'L4', 'T4'];
 
@@ -41,16 +33,16 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
   const [gpuError, setGpuError] = useState('');
   const [busy, setBusy] = useState('');
   const [logs, setLogs] = useState(null);
+  const lastRequestedAccRef = useRef('');
 
-  const colabAccounts = Array.isArray(settings?.colab_accounts) && settings.colab_accounts.length
-    ? settings.colab_accounts
-    : [
-        { id: 'default', label: '主账号 (default)', configured: !!settings?.colab_configured, account_email: settings?.colab_account_email || '' },
-      ];
+  const colabAccounts = resolveColabAccounts(settings);
+  const selectedAccEntry = colabAccounts.find(acc => acc.id === colabAccount);
+  const selectedAccConfigured = Boolean(selectedAccEntry?.configured);
 
   const loadGpus = async (accountId = null) => {
     try {
-      const targetAcc = accountId || colabAccount || settings?.active_colab_account || '';
+      const targetAcc = accountId || colabAccount || settings?.active_colab_account || 'default';
+      lastRequestedAccRef.current = targetAcc;
       const q = targetAcc ? `?account_id=${enc(targetAcc)}` : '';
       const response = await api('/api/runtime/gpus' + q);
       const result = Array.isArray(response) ? response : list(response.gpus);
@@ -81,6 +73,14 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
   }, []);
 
   useEffect(() => {
+    if (colabAccount && lastRequestedAccRef.current && lastRequestedAccRef.current !== colabAccount) {
+      loadGpus(colabAccount);
+    } else if (selectedAccConfigured && gpuInfo?.account_id === colabAccount && gpuInfo?.configured === false) {
+      loadGpus(colabAccount);
+    }
+  }, [selectedAccConfigured, colabAccount, gpuInfo?.account_id, gpuInfo?.configured]);
+
+  useEffect(() => {
     if (settings.mode) setMode(settings.mode);
   }, [settings.mode]);
 
@@ -96,7 +96,6 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
     try {
       await post('/api/oauth/colab/active', { account_id: nextAcc });
       await refresh(['settings', 'runtime']);
-      await loadGpus(nextAcc);
     } catch (e) {
       setError(e.message);
     } finally {
@@ -198,7 +197,7 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
   return (
     <div className="machine-layout">
       <div className="stack">
-        {settings?.colab_configured === false && (
+        {(settings?.colab_configured === false || (!selectedAccConfigured && gpuInfo?.configured === false)) && (
           <div className="machine-auth-alert" role="status">
             <span>尚未绑定 Google Colab 账号，开机前需先完成 OAuth 授权或导入凭据。</span>
             {openSettings && (
@@ -337,7 +336,7 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
               {gpus.map(g => {
                 const id = typeof g === 'string' ? g : g.id || g.name;
                 const label = typeof g === 'string' ? g : g.name || g.id;
-                const hint = g.memory ? `${g.memory} GB` : GPU_HINTS[String(id).toUpperCase()];
+                const hint = g.memory ? `${g.memory} GB` : DRAW_GPU_HINTS[String(id).toUpperCase()];
                 return (
                   <option key={id} value={id} disabled={g.available === false || g.eligible === false}>
                     {label}

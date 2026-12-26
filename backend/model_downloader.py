@@ -20,10 +20,19 @@ import uuid
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
+import httpcore  # noqa: F401
 import httpx
 
+from .civitai import (
+    build_civitai_download_spec,
+    get_effective_tokens,
+    merge_civitai_model_metadata,
+    resolve_civitai_target,
+)
 from .drive import KINDS, MODEL_EXT, file_id as validate_drive_file_id
 from .model_catalog import (
+    CIVITAI_HOSTS,
+    HF_HOSTS,
     get_pack,
     hf_resolve_url,
     lookup_catalog_model,
@@ -39,8 +48,6 @@ CHUNK_ALIGNMENT = 256 * 1024
 DEFAULT_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024  # 8 MiB (32 × 256 KiB)
 STREAM_READ_PIECE_BYTES = 256 * 1024  # 256 KiB fixed read/write slice
 PROGRESS_PERSIST_INTERVAL_SEC = 10.0
-HF_HOSTS = frozenset({'huggingface.co', 'www.huggingface.co', 'hf-mirror.com'})
-CIVITAI_HOSTS = frozenset({'civitai.com', 'www.civitai.com'})
 _DRIVE_UPLOAD_HOSTS = frozenset({'www.googleapis.com', 'content.googleapis.com'})
 _FAKE_IP_NET = ipaddress.ip_network('198.18.0.0/15')
 _LOCAL_HOST_SUFFIXES = ('.local', '.localhost', '.internal')
@@ -258,10 +265,16 @@ def main():
                 if nxt.startswith('/'):
                     sp = urlsplit(stream_url)
                     nxt = f'{sp.scheme}://{sp.netloc}{nxt}'
+                if (urlsplit(nxt).hostname or '').lower() in {'civitai.com', 'www.civitai.com'} and urlsplit(nxt).path.rstrip('/') == '/login':
+                    raise RuntimeError('Civitai 模型需要登录授权才能下载，请在「设置」配置有效的 Civitai API Key')
                 stream_url = nxt
                 continue
             break
 
+        if resp.status_code in (401, 403) and (urlsplit(url).hostname or '').lower() in {'civitai.com', 'www.civitai.com'}:
+            code = resp.status_code
+            resp.close()
+            raise RuntimeError(f'Civitai 下载被拒绝（HTTP {code}），请在「设置」配置有效的 Civitai API Key 后重试')
         resp.raise_for_status()
         if not total_bytes:
             total_bytes = int(resp.headers.get('content-length') or 0)
@@ -542,6 +555,7 @@ class DriveModelDownloader:
         *,
         allow_private_urls: bool = False,
         chunk_size: int | None = None,
+        http_client_factory=None,
     ):
         self.db = db
         self.drive = drive
@@ -551,6 +565,7 @@ class DriveModelDownloader:
         self.data_dir = Path(data_dir or '.')
         self.jobs_path = self.data_dir / 'model_downloads.json'
         self.allow_private_urls = allow_private_urls
+        self.http_client_factory = http_client_factory
         resolved_chunk = _resolve_default_chunk_bytes() if chunk_size is None else int(chunk_size)
         if resolved_chunk <= 0 or resolved_chunk % CHUNK_ALIGNMENT != 0:
             raise ValueError('chunk_size must be a positive multiple of 256 KiB')
@@ -688,13 +703,14 @@ class DriveModelDownloader:
             'modified_at': drive_row.get('modifiedTime'),
             'modified_time': drive_row.get('modifiedTime'),
             'md5': drive_row.get('md5Checksum'),
-            'sha256': actual_sha256 or drive_row.get('sha256Checksum') or existing.get('sha256'),
+            'sha256': actual_sha256 or drive_row.get('sha256Checksum') or job.get('expected_sha256') or existing.get('sha256'),
             'drive_path': f'DrawingStudio/models/{kind}/{filename}',
             'status': 'ready' if gpu_cached else existing.get('status', 'drive'),
             'stage': 'ready' if gpu_cached else existing.get('stage', 'drive'),
             'gpu_path': gpu_path if gpu_cached else existing.get('gpu_path'),
-            'family': existing.get('family') or job.get('family') or '',
-            'notes': existing.get('notes') or job.get('notes') or '',
+            'family': job.get('family') or existing.get('family') or '',
+            'notes': job.get('notes') or existing.get('notes') or '',
+            **merge_civitai_model_metadata(existing, job),
         }
         saved = self.db.save('models', record)
         res = self.emit('models', [saved])
@@ -705,6 +721,10 @@ class DriveModelDownloader:
     def _enqueue_spec(self, spec: dict, *, hf_token: str = '', civitai_token: str = '') -> dict:
         if not self.drive or not self.drive.is_configured():
             raise AdapterError('Google Drive OAuth 尚未配置或授权，请先在右上角「设置」连接 Drive')
+
+        eff = get_effective_tokens(self.drive)
+        effective_hf_token = str(hf_token or '').strip() or eff['hf_token']
+        effective_civitai_token = str(civitai_token or '').strip() or eff['civitai_token']
 
         mode, _, target_scope = self._resolve_mode(spec.get('mode'), spec['kind'])
         validate_remote_url(
@@ -744,6 +764,13 @@ class DriveModelDownloader:
             'skip_existing': bool(spec.get('skip_existing', True)),
             'expected_sha256': str(spec.get('sha256') or '').lower(),
             'approx_gb': float(spec.get('approx_gb') or 0.0),
+            'civitai_model_id': spec.get('civitai_model_id'),
+            'civitai_version_id': spec.get('civitai_version_id'),
+            'civitai_url': spec.get('civitai_url') or '',
+            'preview_url': spec.get('preview_url') or '',
+            'trigger_words': list(spec.get('trigger_words') or []),
+            'recommended_weight': spec.get('recommended_weight'),
+            'tags': list(spec.get('tags') or []),
             'status': 'queued',
             'downloaded_bytes': 0,
             'total_bytes': int((float(spec.get('approx_gb') or 0.0) * (1024 ** 3))) if spec.get('approx_gb') else 0,
@@ -758,8 +785,8 @@ class DriveModelDownloader:
         }
         self._jobs[job_id] = job
         self._secrets[job_id] = {
-            'hf_token': str(hf_token or '').strip(),
-            'civitai_token': str(civitai_token or '').strip(),
+            'hf_token': effective_hf_token,
+            'civitai_token': effective_civitai_token,
         }
         self._cancels[job_id] = asyncio.Event()
         self._persist()
@@ -771,13 +798,17 @@ class DriveModelDownloader:
 
     async def enqueue(self, payload: dict, *, workflows_store=None) -> dict:
         body = payload if isinstance(payload, dict) else {}
+        eff = get_effective_tokens(self.drive)
         mode = body.get('mode', 'auto')
-        use_hf_mirror = bool(body.get('use_hf_mirror'))
+        if 'use_hf_mirror' in body and body.get('use_hf_mirror') is not None:
+            use_hf_mirror = bool(body.get('use_hf_mirror'))
+        else:
+            use_hf_mirror = bool(eff['use_hf_mirror']) if not body.get('hf_endpoint') else False
         hf_endpoint = body.get('hf_endpoint') or (None if not use_hf_mirror else 'https://hf-mirror.com')
         if hf_endpoint:
             hf_endpoint = normalize_hf_endpoint(hf_endpoint, use_mirror=use_hf_mirror)
-        hf_token = str(body.get('hf_token') or '').strip()
-        civitai_token = str(body.get('civitai_token') or '').strip()
+        hf_token = str(body.get('hf_token') or '').strip() or eff['hf_token']
+        civitai_token = str(body.get('civitai_token') or '').strip() or eff['civitai_token']
         also_cache_gpu = bool(body.get('also_cache_gpu', True))
         skip_existing = bool(body.get('skip_existing', True))
 
@@ -812,18 +843,29 @@ class DriveModelDownloader:
 
         if body.get('url'):
             parsed = parse_model_source_url(body['url'], hf_endpoint=hf_endpoint, use_mirror=use_hf_mirror)
-            kind = _normalize_kind(body.get('kind') or parsed['kind'])
-            filename = str(body.get('filename') or parsed['filename'] or '').strip()
-            specs.append({
-                'catalog_id': '',
-                'name': body.get('name') or filename or parsed['url'],
-                'filename': filename,
-                'fallback_name': parsed.get('filename') or '',
-                'kind': kind,
-                'source_type': parsed['source_type'],
-                'url': parsed['url'],
-                'sha256': body.get('sha256') or '',
-            })
+            if parsed.get('source_type') == 'civitai' and parsed.get('civitai_model_id') and not parsed.get('civitai_version_id'):
+                resolved = await resolve_civitai_target(
+                    raw_input=body['url'],
+                    civitai_token=civitai_token,
+                    installed_models=self.db.list('models') if self.db else [],
+                )
+                kind = _normalize_kind(body.get('kind') or resolved.get('kind') or parsed['kind'])
+                specs.append(build_civitai_download_spec(resolved, body, kind=kind))
+            else:
+                kind = _normalize_kind(body.get('kind') or parsed['kind'])
+                filename = str(body.get('filename') or parsed['filename'] or '').strip()
+                specs.append({
+                    'catalog_id': '',
+                    'name': body.get('name') or filename or parsed['url'],
+                    'filename': filename,
+                    'fallback_name': parsed.get('filename') or '',
+                    'kind': kind,
+                    'source_type': parsed['source_type'],
+                    'url': parsed['url'],
+                    'sha256': body.get('sha256') or '',
+                    'civitai_model_id': parsed.get('civitai_model_id'),
+                    'civitai_version_id': parsed.get('civitai_version_id'),
+                })
         elif body.get('repo_id') and (body.get('repo_path') or body.get('filename')):
             repo_id = str(body['repo_id']).strip()
             repo_path = str(body.get('repo_path') or body.get('filename')).strip()
@@ -916,6 +958,13 @@ class DriveModelDownloader:
             'skip_existing': job.get('skip_existing', True),
             'sha256': job.get('expected_sha256') or '',
             'approx_gb': job.get('approx_gb') or 0.0,
+            'civitai_model_id': job.get('civitai_model_id'),
+            'civitai_version_id': job.get('civitai_version_id'),
+            'civitai_url': job.get('civitai_url') or '',
+            'preview_url': job.get('preview_url') or '',
+            'trigger_words': list(job.get('trigger_words') or []),
+            'recommended_weight': job.get('recommended_weight'),
+            'tags': list(job.get('tags') or []),
         }
         return self._enqueue_spec(new_spec)
 
@@ -989,11 +1038,21 @@ class DriveModelDownloader:
                     loc = resp.headers['location']
                     await resp.aclose()
                     cur = _resolve_redirect_url(cur, loc)
+                    sp_cur = urlsplit(cur)
+                    if (sp_cur.hostname or '').lower() in CIVITAI_HOSTS and sp_cur.path.rstrip('/') == '/login':
+                        err = AdapterError('Civitai 模型需要登录授权才能下载，请先在「设置」配置有效的 Civitai API Key')
+                        err.retryable = False
+                        raise err
                     continue
                 return cur, resp
             resp = await client.head(cur, headers=hdrs, follow_redirects=False)
             if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get('location'):
                 cur = _resolve_redirect_url(cur, resp.headers['location'])
+                sp_cur = urlsplit(cur)
+                if (sp_cur.hostname or '').lower() in CIVITAI_HOSTS and sp_cur.path.rstrip('/') == '/login':
+                    err = AdapterError('Civitai 模型需要登录授权才能下载，请先在「设置」配置有效的 Civitai API Key')
+                    err.retryable = False
+                    raise err
                 continue
             return cur, resp
         raise AdapterError('上游下载重定向次数过多')
@@ -1121,7 +1180,8 @@ class DriveModelDownloader:
             filename = job['filename']
             probe_url = job['url']
 
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=120), follow_redirects=False) as client:
+            upstream_cls = self.http_client_factory or httpx.AsyncClient
+            async with upstream_cls(timeout=httpx.Timeout(30, read=120), follow_redirects=False) as client:
                 try:
                     probe_url, head_resp = await self._resolve_final_upstream(
                         client, job['url'], method='HEAD', secrets=secrets
@@ -1215,17 +1275,35 @@ class DriveModelDownloader:
 
                     resp = None
                     try:
-                        async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=180), follow_redirects=False) as client:
+                        async with upstream_cls(timeout=httpx.Timeout(30, read=180), follow_redirects=False) as client:
                             _, resp = await self._resolve_final_upstream(
                                 client, job['url'], method='GET', secrets=secrets, offset=uploaded_offset
                             )
                             if resp.status_code not in (200, 206):
                                 code = resp.status_code
                                 await resp.aclose()
+                                is_civitai_job = (
+                                    job.get('source_type') == 'civitai'
+                                    or (urlsplit(job['url']).hostname or '').lower() in CIVITAI_HOSTS
+                                )
+                                if code in (401, 403) and is_civitai_job:
+                                    if secrets.get('civitai_token'):
+                                        err = AdapterError(
+                                            f'Civitai 下载被拒绝（HTTP {code}），请检查「设置」中的 Civitai API Key 是否有效，或该模型是否需要早鸟/年龄权限'
+                                        )
+                                    else:
+                                        err = AdapterError(
+                                            f'Civitai 下载需要授权（HTTP {code}），请先在「设置」配置 Civitai API Key 后重试'
+                                        )
+                                    err.retryable = False
+                                    raise err
                                 if code in (429, 500, 502, 503, 504) and attempt < 4:
                                     await asyncio.sleep(2 ** attempt)
                                     continue
-                                raise AdapterError(f'上游模型下载失败（HTTP {code}）')
+                                err = AdapterError(f'上游模型下载失败（HTTP {code}）')
+                                if 400 <= code < 500 and code != 429:
+                                    err.retryable = False
+                                raise err
 
                             if resp.status_code == 200 and uploaded_offset > 0:
                                 # Server ignored Range; restart clean Drive session at 0
@@ -1348,7 +1426,7 @@ class DriveModelDownloader:
                     except (httpx.HTTPError, AdapterError) as exc:
                         if resp is not None:
                             await resp.aclose()
-                        if attempt >= 4 or cancel_ev.is_set():
+                        if attempt >= 4 or cancel_ev.is_set() or getattr(exc, 'retryable', True) is False:
                             raise
                         filled = 0
                         try:

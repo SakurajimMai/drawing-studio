@@ -187,3 +187,70 @@ test('demoApi manages dynamic Colab multi-account slots and runtime capacity ret
   assert.equal(deleted.ok, true);
   assert.equal(deleted.active_colab_account, 'default');
 });
+
+test('demoApi supports shared client upload, 1-click auto/loopback/device start, and auto-completing flow polling without leaking secrets', async () => {
+  resetDemoState('/');
+
+  const clientSaved = await demoApi('/api/oauth/client', {
+    method: 'POST',
+    body: JSON.stringify({
+      client_json: JSON.stringify({
+        installed: {
+          client_id: '987654321-shared.apps.googleusercontent.com',
+          client_secret: 'GOCSPX-super-secret-do-not-leak',
+          redirect_uris: ['http://localhost'],
+        },
+      }),
+    }),
+  });
+  assert.equal(clientSaved.ok, true);
+  assert.equal(clientSaved.shared_client.configured, true);
+  assert.equal(clientSaved.shared_client.client_kind, 'installed');
+  assert.equal(clientSaved.shared_client.has_client_secret, true);
+  assert.ok(!JSON.stringify(clientSaved).includes('GOCSPX-super-secret-do-not-leak'));
+  assert.equal(clientSaved.status.drive.can_one_click, true);
+  assert.equal(clientSaved.status.colab.can_one_click, true);
+
+  // Disconnect Drive and verify 1-click auto flow + polling auto-completes login
+  await demoApi('/api/oauth/drive', { method: 'DELETE' });
+  const stUnbound = await demoApi('/api/oauth/status');
+  assert.equal(stUnbound.drive.configured, false);
+  assert.equal(stUnbound.drive.can_one_click, true);
+
+  const autoFlow = await demoApi('/api/oauth/drive/start', {
+    method: 'POST',
+    body: JSON.stringify({ flow_mode: 'auto', scope_mode: 'drive_file' }),
+  });
+  assert.equal(autoFlow.flow_mode, 'loopback');
+  assert.equal(autoFlow.loopback_listening, true);
+  assert.ok(autoFlow.auth_url.includes('drive.file'));
+
+  const poll1 = await demoApi(`/api/oauth/flows/${encodeURIComponent(autoFlow.flow_id)}`);
+  assert.equal(poll1.status, 'pending');
+  assert.equal(poll1.loopback_listening, true);
+
+  const poll2 = await demoApi(`/api/oauth/flows/${encodeURIComponent(autoFlow.flow_id)}`);
+  assert.equal(poll2.status, 'completed');
+  assert.equal(poll2.ok, true);
+  assert.equal(poll2.account_email, 'drive-demo@example.com');
+  assert.equal(poll2.oauth_status.configured, true);
+
+  // Device flow mode also polls cleanly without leaking device_code
+  const deviceFlow = await demoApi('/api/oauth/drive/start', {
+    method: 'POST',
+    body: JSON.stringify({ flow_mode: 'device', scope_mode: 'drive_file' }),
+  });
+  assert.equal(deviceFlow.flow_mode, 'device');
+  assert.ok(deviceFlow.user_code.startsWith('DEMO-'));
+  assert.equal(deviceFlow.verification_url, 'https://www.google.com/device');
+  assert.equal('device_code' in deviceFlow, false);
+
+  const devPoll1 = await demoApi(`/api/oauth/flows/${encodeURIComponent(deviceFlow.flow_id)}`);
+  assert.equal(devPoll1.status, 'pending');
+  const devPoll2 = await demoApi(`/api/oauth/flows/${encodeURIComponent(deviceFlow.flow_id)}`);
+  assert.equal(devPoll2.status, 'completed');
+
+  const expiredPoll = await demoApi('/api/oauth/flows/non-existent-flow');
+  assert.equal(expiredPoll.status, 'expired');
+  resetDemoState('/');
+});

@@ -4,8 +4,9 @@ import {
   Send, Square, Trash2, KeyRound, Coins, Cpu, AlertTriangle, ChevronDown, Download, Cloud,
 } from 'lucide-react';
 import { IS_DEMO, api, post, patch, enc } from '../api';
-import { Button, ErrorBox, Field, Section, Status, Fold } from '../ui';
+import { Button, ErrorBox, Field, Section, Status, Fold, copyWithFeedback, useCopyFeedback } from '../ui';
 import { formatCu } from '../taskData';
+import { LLM_GPU_HINTS, effectiveGpuVramGb, resolveColabAccounts } from '../machineState';
 import {
   ESSAY_HUMANIZER_MODES,
   LLM_GPU_VRAM_GB,
@@ -15,16 +16,6 @@ import {
   getLlmVramWarning,
   splitThinkContent,
 } from '../llmState';
-
-const GPU_HINTS = {
-  L4: '24 GB · Qwen4 NInfer 256K / Qwen3.8 Q4 首推 (2.73 CU/h)',
-  G4: '96 GB · Qwen4 512K 满血 AllowA4 (~432 tok/s)',
-  A100: '40 GB · 可开 High-RAM (80 GB) / Q5 / Q8_0',
-  A100_80GB: '80 GB · 超长上下文',
-  H100: '80 GB · 旗舰吞吐',
-  V100: '16 GB · Essay Humanizer / 小量化',
-  T4: '16 GB · Essay Humanizer v2.0 4B/9B 秒起',
-};
 
 const CTX_OPTIONS = [8192, 16384, 32768, 49152, 65536, 131072, 262144, 524288];
 
@@ -112,7 +103,7 @@ export default function LlmStudio({
 
   const [snippetTab, setSnippetTab] = useState('curl');
   const [deployScriptData, setDeployScriptData] = useState(null);
-  const [copiedKey, setCopiedKey] = useState('');
+  const [copiedKey, flashCopiedKey] = useCopyFeedback(1800);
 
   // Chat playground + Essay Humanizer v2.0 mode
   const [humanizerMode, setHumanizerMode] = useState('chat');
@@ -152,15 +143,16 @@ export default function LlmStudio({
       .catch(() => {});
   }, [snippetTab, form.preset_id]);
 
-  const colabAccounts = Array.isArray(settings?.colab_accounts) && settings.colab_accounts.length
-    ? settings.colab_accounts
-    : [{ id: 'default', label: '主账号 (default)', configured: !!settings?.colab_configured, account_email: settings?.colab_account_email || '' }];
+  const colabAccounts = resolveColabAccounts(settings);
 
   const targetAccount = form.account_id || llmRuntime?.colab_account || settings?.active_colab_account || 'default';
+  const targetAccConfigured = Boolean(colabAccounts.find(acc => acc.id === targetAccount)?.configured);
+  const lastRequestedAccRef = useRef('');
 
   const loadGpus = async (accId = null) => {
     try {
-      const target = accId || targetAccount || '';
+      const target = accId || targetAccount || 'default';
+      lastRequestedAccRef.current = target;
       const q = target ? `?account_id=${enc(target)}` : '';
       const res = await api('/api/llm/runtime/gpus' + q);
       const list = Array.isArray(res) ? res : (res.gpus || []);
@@ -178,6 +170,14 @@ export default function LlmStudio({
     window.addEventListener('studio:refresh', listener);
     return () => window.removeEventListener('studio:refresh', listener);
   }, []);
+
+  useEffect(() => {
+    if (targetAccount && lastRequestedAccRef.current && lastRequestedAccRef.current !== targetAccount) {
+      loadGpus(targetAccount);
+    } else if (targetAccConfigured && gpuInfo?.account_id === targetAccount && gpuInfo?.configured === false) {
+      loadGpus(targetAccount);
+    }
+  }, [targetAccConfigured, targetAccount, gpuInfo?.account_id, gpuInfo?.configured]);
 
   const {
     uncertain,
@@ -316,7 +316,7 @@ export default function LlmStudio({
 
   const gpuVram = id => {
     const found = gpus.find(g => g.id === id);
-    return LLM_GPU_VRAM_GB[id] ?? found?.memory ?? 0;
+    return effectiveGpuVramGb(id, Boolean(form.high_ram), found?.memory);
   };
   const allGpuIds = gpus.length ? gpus.map(g => g.id).filter(Boolean) : ['L4', 'G4', 'A100', 'H100', 'T4'];
   const effectiveFallbackGpus = [form.gpu, ...(form.fallback_gpus || []).filter(id => id && id !== form.gpu)]
@@ -406,16 +406,15 @@ export default function LlmStudio({
     }
   };
 
-  const copyText = async (key, text) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(k => (k === key ? '' : k)), 1800);
-      setNotice?.('已复制到剪贴板');
-    } catch {
-      setError('剪贴板写入失败，请手动选中复制');
-    }
-  };
+  const copySnippetField = (key, text) =>
+    copyWithFeedback(text, {
+      copiedKey: key,
+      flashCopied: flashCopiedKey,
+      setNotice,
+      setError,
+      successMsg: '已复制到剪贴板',
+      fallbackMsg: '剪贴板写入失败，请手动选中复制',
+    });
 
   // Split CU metrics
   const breakdown = llmRuntime?.cu_breakdown || cuSummary?.scopes || {};
@@ -648,7 +647,7 @@ export default function LlmStudio({
   return (
     <div className="machine-layout">
       <div className="stack">
-        {settings?.colab_configured === false && (
+        {(settings?.colab_configured === false || (!targetAccConfigured && gpuInfo?.configured === false)) && (
           <div className="machine-auth-alert" role="status">
             <span>尚未绑定 Google Colab 账号，开机前需先完成 OAuth 授权或导入凭据。</span>
             {openSettings && (
@@ -815,10 +814,7 @@ export default function LlmStudio({
           <Field label="算力账号（Colab）" hint="可与生图共用同一个账号（如 account4），两边额度分别独立核算">
             <select
               value={targetAccount}
-              onChange={e => {
-                updateField('account_id', e.target.value);
-                loadGpus(e.target.value);
-              }}
+              onChange={e => updateField('account_id', e.target.value)}
               disabled={active && !isUnknown}
             >
               {colabAccounts.map(acc => (
@@ -835,7 +831,7 @@ export default function LlmStudio({
             <select value={form.gpu} onChange={e => updateField('gpu', e.target.value)} disabled={active && !isUnknown}>
               {(gpus.length ? gpus : Object.keys(LLM_GPU_VRAM_GB).map(id => ({ id, name: id }))).map(g => {
                 const id = typeof g === 'string' ? g : (g.id || g.name);
-                const hint = GPU_HINTS[String(id).toUpperCase()];
+                const hint = LLM_GPU_HINTS[String(id).toUpperCase()];
                 return (
                   <option key={id} value={id} disabled={g.available === false || g.eligible === false}>
                     {id}{hint ? ` · ${hint}` : ''}
@@ -1217,7 +1213,7 @@ export default function LlmStudio({
                 <small className="muted">大模型专用 Base URL（推荐）</small>
                 <div className="mono small">{snippets.baseUrl}</div>
               </div>
-              <Button className="mini-btn" onClick={() => copyText('base', snippets.baseUrl)}>
+              <Button className="mini-btn" onClick={() => copySnippetField('base', snippets.baseUrl)}>
                 {copiedKey === 'base' ? <Check size={13} /> : <Copy size={13} />}
                 复制地址
               </Button>
@@ -1228,7 +1224,7 @@ export default function LlmStudio({
                 <small className="muted">统一 Base URL（与生图共用 ds-... 密钥）</small>
                 <div className="mono small">{unifiedSnippets.baseUrl}</div>
               </div>
-              <Button className="mini-btn" onClick={() => copyText('unified', unifiedSnippets.baseUrl)}>
+              <Button className="mini-btn" onClick={() => copySnippetField('unified', unifiedSnippets.baseUrl)}>
                 {copiedKey === 'unified' ? <Check size={13} /> : <Copy size={13} />}
                 复制地址
               </Button>
@@ -1239,7 +1235,7 @@ export default function LlmStudio({
                 <small className="muted">Model ID</small>
                 <div className="mono small">{activeModelAlias}</div>
               </div>
-              <Button className="mini-btn" onClick={() => copyText('model', activeModelAlias)}>
+              <Button className="mini-btn" onClick={() => copySnippetField('model', activeModelAlias)}>
                 {copiedKey === 'model' ? <Check size={13} /> : <Copy size={13} />}
                 复制模型名
               </Button>
@@ -1260,7 +1256,7 @@ export default function LlmStudio({
                   : snippetTab === 'python'
                     ? snippets.python
                     : (deployScriptData?.cli_command || '');
-                copyText('code', txt);
+                copySnippetField('code', txt);
               }}
             >
               {copiedKey === 'code' ? <Check size={13} /> : <Copy size={13} />}

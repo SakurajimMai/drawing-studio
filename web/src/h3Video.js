@@ -95,6 +95,7 @@ export function videoPayload(params,workflow){
   const timing=out.duration_seconds!=null?videoTiming(out.duration_seconds):{fps:24,length:5+17*Math.max(0,Math.ceil(((out.length??original.length??124)-5)/17-1e-9))};
   const frame_interp=parseFrameInterp(out.frame_interp);
   const next={...out,...timing,fps:24,actual_duration_seconds:timing.length/24};
+  for(const key of ['regions','region_left_prompt','region_right_prompt','region_split'])delete next[key];
   if(frame_interp){next.frame_interp=frame_interp;next.output_fps=frame_interp;}
   else{delete next.frame_interp;delete next.output_fps;}
   if(out.video_crf!=null&&out.video_crf!==''){next.video_crf=parseVideoCrf(out.video_crf,15);}

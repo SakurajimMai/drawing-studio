@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Cpu, PenLine, Boxes, Images, Settings, Check, LogIn, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
 import { api, list, post, resetDemo } from './api';
-import { IconButton, ErrorBox, ErrorBoundary, Status, TaskStatus, TaskProgress, isTaskActive, taskStage } from './ui';
+import { Button, IconButton, ErrorBox, ErrorBoundary, Status, TaskStatus, TaskProgress, isTaskActive, taskStage, loadStoredJson } from './ui';
 import Machine from './pages/Machine';
 import LlmStudio from './pages/LlmStudio';
 import { videoPayload } from './h3Video';
@@ -11,13 +11,17 @@ import Models from './pages/Models';
 import Gallery from './pages/Gallery';
 import Tasks from './pages/Tasks';
 import SettingsPanel from './pages/Settings';
-import { Button } from './ui';
 
 const pages = [
   ['draw', '绘图', PenLine],
   ['tasks', '任务', Cpu],
   ['models', '模型', Boxes],
   ['gallery', '图库', Images],
+];
+
+const mobileBottomTabs = [
+  ...pages.map(([id, label, Icon]) => ({ id, label, Icon })),
+  { id: 'llm', label: '大模型', Icon: Sparkles },
 ];
 
 const DEMO_DEFAULT_DRAFT = {
@@ -40,14 +44,6 @@ const DEMO_DEFAULT_DRAFT = {
   project: '角色设定',
 };
 
-const stored = (key, fallback) => {
-  try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
-  } catch {
-    return fallback;
-  }
-};
-
 export default function App() {
   const [page, setPage] = useState('draw');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -63,12 +59,14 @@ export default function App() {
   const [workflows, setWorkflows] = useState([]);
   const [galleryProjects, setGalleryProjects] = useState({ projects: [], total: 0, unassigned_count: 0 });
   const [errors, setErrors] = useState({});
-  const [theme, setTheme] = useState(() => stored('studio-theme', 'light'));
+  const [theme, setTheme] = useState(() => loadStoredJson('studio-theme', 'light'));
   const [params, setParams] = useState(() => {
-    const savedDraft = stored('studio-draft', null);
+    const savedDraft = loadStoredJson('studio-draft', null);
     if (savedDraft) return { ...defaultParams, ...savedDraft };
     return __DEMO_MODE__ ? { ...defaultParams, ...DEMO_DEFAULT_DRAFT } : { ...defaultParams };
   });
+  const [authReady, setAuthReady] = useState(() => Boolean(__DEMO_MODE__));
+  const [workspaceMounted, setWorkspaceMounted] = useState(() => Boolean(__DEMO_MODE__));
   const [login, setLogin] = useState(false);
   const [notice, setNotice] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -184,6 +182,39 @@ export default function App() {
   useEffect(() => {
     const unauthorized = () => setLogin(true);
     window.addEventListener('studio:unauthorized', unauthorized);
+    if (__DEMO_MODE__) return () => window.removeEventListener('studio:unauthorized', unauthorized);
+    let cancelled = false;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
+    api('/api/auth/status', ctrl ? { signal: ctrl.signal } : {})
+      .then(st => {
+        if (cancelled) return;
+        if (st && st.authenticated === false) {
+          setLogin(true);
+        } else {
+          setWorkspaceMounted(true);
+        }
+        setAuthReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setWorkspaceMounted(true);
+          setAuthReady(true);
+        }
+      })
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      ctrl?.abort();
+      window.removeEventListener('studio:unauthorized', unauthorized);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || login) return undefined;
     refresh();
     refreshProjects();
     let timerId = null;
@@ -202,9 +233,8 @@ export default function App() {
     timerId = setTimeout(poll, 4000);
     return () => {
       if (timerId) clearTimeout(timerId);
-      window.removeEventListener('studio:unauthorized', unauthorized);
     };
-  }, [refresh, refreshProjects]);
+  }, [authReady, login, refresh, refreshProjects]);
 
   useEffect(() => {
     if (__DEMO_MODE__) {
@@ -226,7 +256,7 @@ export default function App() {
         window.removeEventListener('studio:task-event', onTask);
       };
     }
-    if (login || typeof EventSource === 'undefined') {
+    if (!authReady || login || typeof EventSource === 'undefined') {
       sseConnectedRef.current = false;
       return;
     }
@@ -285,7 +315,7 @@ export default function App() {
       sseConnectedRef.current = false;
       es.close();
     };
-  }, [login, refreshProjects]);
+  }, [authReady, login, refreshProjects]);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -384,10 +414,10 @@ export default function App() {
     );
   };
 
-  const continueVideo = async item => {
+  const applyH3FromVideo = (item, workflowPrefix, buildOverrides, buildNotice) => {
     const srcWorkflowId = String(item?.params?.workflow_id || item?.params?.workflow || '');
     const preferInt8 = srcWorkflowId.includes('int8') || String(item?.params?.model || '').toLowerCase().includes('int8');
-    const target = pickH3Workflow('h3-fl2va-continue', preferInt8);
+    const target = pickH3Workflow(workflowPrefix, preferInt8);
     const base = target ? workflowParams(target, models) : { ...defaultParams };
     window.dispatchEvent(new Event('studio:params-replaced'));
     setParams({
@@ -396,36 +426,34 @@ export default function App() {
       prompt: item?.params?.prompt || base.prompt,
       width: item?.width && item.width % 32 === 0 ? item.width : base.width,
       height: item?.height && item.height % 32 === 0 ? item.height : base.height,
-      source_video: item.filename || '',
-      source_video_id: item.id,
-      continue_frames: base.continue_frames || 5,
-      keyframes: [],
       keyframe_frames: undefined,
       seed: -1,
+      ...buildOverrides(base),
     });
     navigate('draw');
-    setNotice(target ? `已切到 ${target.name} 并绑定源视频` : '已绑定续写源视频，请选择路线B续写工作流');
+    setNotice(buildNotice(target));
   };
 
-  const keyframeFromVideo = async (item, framePath) => {
-    const srcWorkflowId = String(item?.params?.workflow_id || item?.params?.workflow || '');
-    const preferInt8 = srcWorkflowId.includes('int8') || String(item?.params?.model || '').toLowerCase().includes('int8');
-    const target = pickH3Workflow('h3-fl2va-keyframes', preferInt8);
-    const base = target ? workflowParams(target, models) : { ...defaultParams };
-    window.dispatchEvent(new Event('studio:params-replaced'));
-    setParams({
-      ...base,
-      project: item?.project || item?.album || '',
-      prompt: item?.params?.prompt || base.prompt,
-      width: item?.width && item.width % 32 === 0 ? item.width : base.width,
-      height: item?.height && item.height % 32 === 0 ? item.height : base.height,
-      keyframes: [framePath],
-      keyframe_frames: undefined,
-      seed: -1,
-    });
-    navigate('draw');
-    setNotice(target ? `已提取尾帧作为首帧，并切到 ${target.name}` : '已提取尾帧作为首帧，请选择路线A关键帧工作流');
-  };
+  const continueVideo = async item =>
+    applyH3FromVideo(
+      item,
+      'h3-fl2va-continue',
+      base => ({
+        source_video: item.filename || '',
+        source_video_id: item.id,
+        continue_frames: base.continue_frames || 5,
+        keyframes: [],
+      }),
+      target => (target ? `已切到 ${target.name} 并绑定源视频` : '已绑定续写源视频，请选择路线B续写工作流'),
+    );
+
+  const keyframeFromVideo = async (item, framePath) =>
+    applyH3FromVideo(
+      item,
+      'h3-fl2va-keyframes',
+      () => ({ keyframes: [framePath] }),
+      target => (target ? `已提取尾帧作为首帧，并切到 ${target.name}` : '已提取尾帧作为首帧，请选择路线A关键帧工作流'),
+    );
 
   const useModel = m => {
     setParams(p =>
@@ -472,6 +500,7 @@ export default function App() {
 
   const common = {
     runtime,
+    llmRuntime,
     runtimeError: errors.runtime,
     runtimeAction,
     settings,
@@ -566,14 +595,19 @@ export default function App() {
           </div>
           <div className="demo-banner-actions">
             <button type="button" className="demo-banner-btn" onClick={handleResetDemo}>重置演示</button>
-            <a className="demo-banner-btn" href="https://github.com/TizenryA/drawing-studio-release" target="_blank" rel="noreferrer">GitHub 仓库</a>
+            <a className="demo-banner-btn" href="https://github.com/SakurajimMai/drawing-studio" target="_blank" rel="noreferrer">GitHub 仓库</a>
           </div>
         </div>
       )}
       <main className={`page page-${page}`}>
         <header className="page-title">
-          <div className="row" style={{ gap: '18px' }}>
-            <h1>{page === 'machine' ? '机器与额度' : page === 'llm' ? '大模型 LLM' : pages.find(p => p[0] === page)?.[1]}</h1>
+          <div className="row header-left" style={{ gap: '16px', minWidth: 0 }}>
+            <div className="header-brand-group">
+              <span className="header-brand-mark" aria-hidden="true">
+                <PenLine size={15} />
+              </span>
+              <h1 className="truncate">{page === 'machine' ? '机器与额度' : page === 'llm' ? '大模型 LLM' : pages.find(p => p[0] === page)?.[1]}</h1>
+            </div>
             <nav className="top-nav" aria-label="桌面导航">
               {pages.map(([id, label, Icon]) => (
                 <button
@@ -583,7 +617,7 @@ export default function App() {
                   className={page === id ? 'active' : ''}
                   onClick={() => navigate(id)}
                 >
-                  <Icon size={15} />
+                  <Icon size={15} aria-hidden="true" />
                   <span>{label}</span>
                   {id === 'tasks' && activeCount > 0 && <em className="nav-badge">{activeCount}</em>}
                 </button>
@@ -593,17 +627,23 @@ export default function App() {
 
           <div className="title-right">
             <button
+              type="button"
               className={`gpu-entry llm-entry ${page === 'llm' ? 'active' : ''} ${!llmRuntime?.state || llmRuntime.state === 'off' ? 'is-off' : ''}`.trim()}
               aria-label="LLM 大模型运行时管理"
               onClick={() => navigate('llm')}
             >
-              <Sparkles size={14} />
-              <span>LLM · {llmRuntime?.gpu || llmRuntime?.config?.gpu || 'L4'}</span>
+              <Sparkles size={14} aria-hidden="true" />
+              <span className="gpu-entry-label">LLM · {llmRuntime?.gpu || llmRuntime?.config?.gpu || 'L4'}</span>
               <Status state={llmRuntime?.state || 'off'} />
             </button>
-            <button className={`gpu-entry ${page === 'machine' ? 'active' : ''}`} aria-label="绘图 GPU 机器与额度管理" onClick={() => navigate('machine')}>
-              <Cpu size={15} />
-              <span>绘图 · {runtime?.actual_gpu || runtime?.gpu || 'GPU'}</span>
+            <button
+              type="button"
+              className={`gpu-entry draw-gpu-entry ${page === 'machine' ? 'active' : ''}`}
+              aria-label="绘图 GPU 机器与额度管理"
+              onClick={() => navigate('machine')}
+            >
+              <Cpu size={15} aria-hidden="true" />
+              <span className="gpu-entry-label">绘图 · {runtime?.actual_gpu || runtime?.gpu || 'GPU'}</span>
               <Status state={runtime?.state} />
               {cuBalance != null && (
                 <span className="cu-top-pill">
@@ -617,58 +657,81 @@ export default function App() {
         </header>
 
         <ErrorBox error={errors.runtime} retry={() => refresh(['runtime'])} />
-        <div hidden={page !== 'machine'}>
-          <ErrorBoundary name="machine" title="机器与额度页面渲染异常">
-            <Machine {...common} openSettings={() => setSettingsOpen(true)} />
-          </ErrorBoundary>
-        </div>
-        <div hidden={page !== 'llm'}>
-          <ErrorBoundary name="llm" title="大模型工作台渲染异常">
-            <LlmStudio
-              llmRuntime={llmRuntime}
-              llmError={errors.llm_runtime}
-              llmPresets={llmPresets}
-              cuSummary={cuSummary}
-              settings={settings}
-              runtime={runtime}
-              models={models}
-              modelDownloads={modelDownloads}
-              openModelDownloader={openModelDownloader}
-              refresh={refresh}
-              setNotice={setNotice}
-              openSettings={() => setSettingsOpen(true)}
-            />
-          </ErrorBoundary>
-        </div>
-        <div hidden={page !== 'tasks'}>
-          <ErrorBoundary name="tasks" title="任务队列页面渲染异常">
-            <Tasks {...common} active={page === 'tasks'} error={errors.tasks} />
-          </ErrorBoundary>
-        </div>
-        <div hidden={page !== 'draw'}>
-          <ErrorBoundary name="draw" title="绘图工作台渲染异常">
-            <Draw {...common} params={params} setParams={setParams} errors={errors} />
-          </ErrorBoundary>
-        </div>
-        <div hidden={page !== 'models'}>
-          <ErrorBoundary name="models" title="模型库页面渲染异常">
-            <Models {...common} onUse={useModel} error={errors.models} />
-          </ErrorBoundary>
-        </div>
-        <div hidden={page !== 'gallery'}>
-          <ErrorBoundary name="gallery" title="图库页面渲染异常">
-            <Gallery {...common} active={page === 'gallery'} />
-          </ErrorBoundary>
-        </div>
+        {workspaceMounted && (
+          <>
+            <div hidden={page !== 'machine'}>
+              <ErrorBoundary name="machine" title="机器与额度页面渲染异常">
+                <Machine {...common} openSettings={() => setSettingsOpen(true)} />
+              </ErrorBoundary>
+            </div>
+            <div hidden={page !== 'llm'}>
+              <ErrorBoundary name="llm" title="大模型工作台渲染异常">
+                <LlmStudio
+                  llmRuntime={llmRuntime}
+                  llmError={errors.llm_runtime}
+                  llmPresets={llmPresets}
+                  cuSummary={cuSummary}
+                  settings={settings}
+                  runtime={runtime}
+                  models={models}
+                  modelDownloads={modelDownloads}
+                  openModelDownloader={openModelDownloader}
+                  refresh={refresh}
+                  setNotice={setNotice}
+                  openSettings={() => setSettingsOpen(true)}
+                />
+              </ErrorBoundary>
+            </div>
+            <div hidden={page !== 'tasks'}>
+              <ErrorBoundary name="tasks" title="任务队列页面渲染异常">
+                <Tasks {...common} active={page === 'tasks'} error={errors.tasks} />
+              </ErrorBoundary>
+            </div>
+            <div hidden={page !== 'draw'}>
+              <ErrorBoundary name="draw" title="绘图工作台渲染异常">
+                <Draw {...common} params={params} setParams={setParams} errors={errors} />
+              </ErrorBoundary>
+            </div>
+            <div hidden={page !== 'models'}>
+              <ErrorBoundary name="models" title="模型库页面渲染异常">
+                <Models {...common} onUse={useModel} error={errors.models} />
+              </ErrorBoundary>
+            </div>
+            <div hidden={page !== 'gallery'}>
+              <ErrorBoundary name="gallery" title="图库页面渲染异常">
+                <Gallery {...common} active={page === 'gallery'} />
+              </ErrorBoundary>
+            </div>
+          </>
+        )}
       </main>
 
       <nav className="bottom-nav" aria-label="主导航">
-        {pages.map(([id, label, Icon]) => (
-          <button key={id} aria-current={page === id ? 'page' : undefined} className={page === id ? 'active' : ''} onClick={() => navigate(id)}>
-            <Icon size={21} strokeWidth={page === id ? 2 : 1.5} />
-            <span>{label}{id === 'tasks' && activeCount > 0 ? ` (${activeCount})` : ''}</span>
-          </button>
-        ))}
+        {mobileBottomTabs.map(({ id, label, Icon }) => {
+          const isActive = page === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-current={isActive ? 'page' : undefined}
+              className={isActive ? 'active' : ''}
+              onClick={() => navigate(id)}
+            >
+              <span className="bottom-nav-icon-wrap">
+                <Icon size={20} strokeWidth={isActive ? 2.1 : 1.6} aria-hidden="true" />
+                {id === 'tasks' && activeCount > 0 && (
+                  <em className="bottom-nav-badge" aria-label={`${activeCount} 个运行中任务`}>
+                    {activeCount > 9 ? '9+' : activeCount}
+                  </em>
+                )}
+                {id === 'llm' && llmRuntime?.state === 'ready' && (
+                  <i className="bottom-nav-live-dot" aria-hidden="true" />
+                )}
+              </span>
+              <span className="bottom-nav-label">{label}</span>
+            </button>
+          );
+        })}
       </nav>
 
       {primaryActiveTask && page !== 'tasks' && page !== 'draw' && (
@@ -723,12 +786,16 @@ export default function App() {
               setLogging(true);
               setLoginError('');
               try {
+                const alreadyMounted = workspaceMounted;
                 await post('/api/auth/login', { password });
                 setPassword('');
+                setWorkspaceMounted(true);
                 setLogin(false);
-                await refresh();
-                await refreshProjects();
-                window.dispatchEvent(new Event('studio:refresh'));
+                if (alreadyMounted) {
+                  await refresh();
+                  await refreshProjects();
+                  window.dispatchEvent(new Event('studio:refresh'));
+                }
               } catch (e) {
                 setLoginError(e.message);
               } finally {

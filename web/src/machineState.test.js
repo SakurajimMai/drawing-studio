@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getMachineViewState } from './machineState.js';
+import { computeBaseRuntimeViewState, getMachineViewState } from './machineState.js';
 
 test('disconnected runtime hides stale message/memory and requires reset instead of deadlocked start', () => {
   const vm = getMachineViewState({
@@ -82,4 +82,20 @@ test('waiting_for_capacity exposes active cancelable wait state without memory o
   assert.equal(waiting.needsReset, false);
   assert.equal(waiting.showMemory, false);
   assert.equal(waiting.statusSubtitle, 'G4 暂无空闲算力，28 秒后第 2/21 次抢卡');
+});
+
+test('computeBaseRuntimeViewState handles null runtime, runtimeError, zero memory_total, and >100% clamping', () => {
+  const nilState = computeBaseRuntimeViewState(null, '', ['ready']);
+  assert.equal(nilState.uncertain, true);
+  assert.equal(nilState.canStart, false);
+  assert.equal(nilState.needsReset, false);
+  assert.equal(nilState.showMemory, false);
+  assert.equal(nilState.memoryPercent, 0);
+
+  const zeroTotal = computeBaseRuntimeViewState({ state: 'ready', memory_used: 50, memory_total: 0 }, '', ['ready']);
+  assert.equal(zeroTotal.showMemory, true);
+  assert.equal(zeroTotal.memoryPercent, 0);
+
+  const overTotal = computeBaseRuntimeViewState({ state: 'ready', memory_used: 150, memory_total: 100 }, '', ['ready']);
+  assert.equal(overTotal.memoryPercent, 100);
 });

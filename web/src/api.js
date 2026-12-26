@@ -94,3 +94,30 @@ export async function download(path, name) {
   }
   await saveBlobDownload(await response.blob(), name || 'drawing-studio.png');
 }
+
+export async function postBlobDownload(path, body = {}, name = 'booklet.cbz') {
+  if (__DEMO_MODE__) {
+    const m = await import('./demoApi.js');
+    return m.demoPostDownload(path, body, name);
+  }
+  let response;
+  try {
+    response = await fetch(path, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('无法连接后端，请检查网络与服务状态。');
+  }
+  if (!response.ok) {
+    if (response.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('studio:unauthorized'));
+    }
+    let detail;
+    try { detail = (await response.json()).detail; } catch {}
+    throw new Error(detail || `导出失败（HTTP ${response.status}）`);
+  }
+  await saveBlobDownload(await response.blob(), name);
+}

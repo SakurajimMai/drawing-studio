@@ -1,16 +1,15 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   RefreshCw, Play, Copy, RotateCcw, X, Film, Image as ImageIcon,
-  Sparkles, SlidersHorizontal, ChevronLeft, ChevronRight,
+  Sparkles, SlidersHorizontal,
 } from 'lucide-react';
 import { api, post, enc } from '../api';
-import { Button, Fold, Field, ErrorBox, Modal, TaskStatus, TaskProgress, isTaskActive, taskStage } from '../ui';
+import { Button, Fold, Field, ErrorBox, Modal, TaskStatus, TaskProgress, isTaskActive, taskStage, PaginationBar } from '../ui';
 import {
   taskModel, taskTitle, taskTypeBadge, taskSpecLine,
   elapsed, elapsedSeconds, formatDuration, taskCostDisplay, formatCu, isVideoTask,
   normalizeTasksResponse, upsertTaskList,
 } from '../taskData';
-import { buildPageNumbers } from '../galleryPagination';
 import MediaPreview, { isVideo } from '../components/MediaPreview';
 
 export default function Tasks({ tasks, models, workflows = [], runtime, refresh, reuse, submit, error, active = true }) {
@@ -222,8 +221,6 @@ export default function Tasks({ tasks, models, workflows = [], runtime, refresh,
     setPage(clamped);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
-
-  const pageNumbers = buildPageNumbers(page, totalPages);
 
   const renderCard = t => {
     const running = isTaskActive(t);
@@ -616,34 +613,14 @@ export default function Tasks({ tasks, models, workflows = [], runtime, refresh,
       </div>
 
       {total > 0 && totalPages > 1 && (
-        <div className="pagination-bar" aria-label="任务分页">
-          <span className="muted small">第 {page} / {totalPages} 页（共 {total} 条）</span>
-          <div className="page-numbers">
-            <Button className="mini-btn" disabled={page <= 1 || loading} onClick={() => changePage(page - 1)}>
-              <ChevronLeft size={14} />
-              上一页
-            </Button>
-            {pageNumbers.map((item, idx) =>
-              item === '...' ? (
-                <span key={`e-${idx}`} className="page-ellipsis">…</span>
-              ) : (
-                <button
-                  key={item}
-                  type="button"
-                  className={`page-btn ${item === page ? 'selected' : ''}`}
-                  disabled={loading}
-                  onClick={() => changePage(item)}
-                >
-                  {item}
-                </button>
-              ),
-            )}
-            <Button className="mini-btn" disabled={page >= totalPages || loading} onClick={() => changePage(page + 1)}>
-              下一页
-              <ChevronRight size={14} />
-            </Button>
-          </div>
-        </div>
+        <PaginationBar
+          ariaLabel="任务分页"
+          summary={`第 ${page} / ${totalPages} 页（共 ${total} 条）`}
+          page={page}
+          totalPages={totalPages}
+          disabled={loading}
+          onPageChange={changePage}
+        />
       )}
 
       {renderDetailModal()}

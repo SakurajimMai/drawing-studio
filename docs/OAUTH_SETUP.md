@@ -1,12 +1,15 @@
-# GCP OAuth 手把手配置指南（从零到跑通）
+# GCP OAuth 一键授权配置指南（从零到自动登录）
 
-本指南帮助你在无需公网域名或第三方代理的前提下，使用自己的 Google Cloud（GCP）免费项目创建 OAuth 桌面应用凭证，并在 Drawing Studio 中独立绑定 **Google Colab 算力账号** 与 **Google Drive 模型/图库存储账号**。
+本指南帮助你在无需公网域名或第三方中转的前提下，使用自己的 Google Cloud（GCP）免费项目导入**一次** `client_secret.json`，之后在 Drawing Studio 中无论是 **Google Drive（存储账号）** 还是多个 **Google Colab（算力账号）**，都只需**点开一个授权链接并点击「允许」即可自动完成登录**（全程免填 Redirect URI、免复制粘贴回调地址）。
 
-> **重要提示**：GCP 项目只需要创建**一次**（即使有多个 Colab 备用号与单独的 Drive 存储号，也全都可以共用同一个 `client_secret_*.json`）。
+> **核心亮点**：
+> 1. **全局仅需导入一次**：上传一次 `client_secret_*.json`（或将文件直接放在数据目录自动发现），Drive 与所有 Colab 槽位自动共用。
+> 2. **点开链接自动完成登录**：内置 `127.0.0.1` 临时回环监听（及同源 HTTPS Web 回调支持），浏览器点「允许」后自动回传并保存 `0600` 私有凭据，无需手动复制粘贴破损跳转链接。
+> 3. **远程无域名 VPS 与免 7 天过期支持**：内置远程剪贴板一键绑定、免回调设备码（Device Flow），以及可免审核发布正式版消除 7 天 Token 过期的 `drive.file` 权限模式。
 
 ---
 
-## 第一步：创建或选择 Google Cloud 项目
+## 第一步：创建或选择 Google Cloud 项目（仅首次需要）
 
 1. 打开 Google Cloud 新建项目页面（直跳链接）：
    - 👉 [创建 Google Cloud 项目](https://console.cloud.google.com/projectcreate)
@@ -17,7 +20,7 @@
 
 ## 第二步：启用 Google Drive API
 
-不开启此 API 的话，后续扫描模型与归档原图会报 `Access Not Configured / 403`：
+不开启此 API 的话，后续扫描模型、内置下载器落盘与归档原图会报 `Access Not Configured / 403`：
 
 1. 打开 Drive API 页面（直跳链接）：
    - 👉 [启用 Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com)
@@ -25,9 +28,7 @@
 
 ---
 
-## 第三步：配置 OAuth 同意屏幕并添加「测试用户」（关键避坑！）
-
-GCP 新项目在 **外部（External）+ 测试中（Testing）** 模式下，**只有明确加入「测试用户」列表的 Gmail 才能完成授权登录**。
+## 第三步：配置 OAuth 同意屏幕（附消除 7 天过期秘籍）
 
 1. 打开 Google Auth Platform「目标对象 / Audience」页面（直跳链接）：
    - 👉 [OAuth 目标对象 / 测试用户](https://console.cloud.google.com/auth/audience)
@@ -36,42 +37,56 @@ GCP 新项目在 **外部（External）+ 测试中（Testing）** 模式下，**
    - 应用名称填写 `Drawing Studio`；
    - 用户支持邮箱 & 开发者联系邮箱填写你自己的 Gmail；
    - 目标对象（Audience / User Type）选择 **外部 (External)**。
-3. 回到 **目标对象 (Audience)** 页面，在 **测试用户 (Test users)** 下方点击 **+ Add users（添加用户）**：
+3. **如果你保持默认的「测试中 (Testing)」模式**：
+   - 在 **目标对象 (Audience)** 页面下方的 **测试用户 (Test users)** 点击 **+ Add users（添加用户）**；
    - **把你要用于 Colab 的所有 Gmail 邮箱（主号、备用号）和用于 Google Drive 存储的 Gmail 邮箱全部添加进去并保存！**
    - 否则登录授权时会遇到 **`403: access_denied`（「应用未完成 Google 验证」）**。
 
-> **关于 Testing 模式 7 天过期说明**：GCP 未发布验证的「Testing」应用下，签发的 `refresh_token` 默认有效期约为 **7 天**。到期前或过期后只需在 Drawing Studio 点击对应账号的「重新授权」即可无感续期（约 10 秒），不影响 Drive 里的任何模型或作品文件。如果仅个人自用且希望降低重新授权频率，也可按需了解 GCP 发布状态。
+> **💡 进阶技巧：如何彻底告别 Testing 模式 7 天 `refresh_token` 过期？**
+> - GCP 处于「Testing」状态时，签发的 `refresh_token` 默认有效期约为 **7 天**（到期后现在只需在设置里点一下 **「重新授权 / 换号 → 一键打开授权登录」**，3 秒即可自动续期，不影响网盘任何文件）。
+> - 如果你希望**永久免 7 天过期、免加测试用户白名单、且免提交 Google 人工安全审核**：
+>   1. 在 Drawing Studio 的 **Google Drive（存储账号） → 更多方式 / 高级设置** 中，将权限模式切换为 **「仅应用文件 `drive.file`」**；
+>   2. 在 GCP [OAuth 目标对象页](https://console.cloud.google.com/auth/audience) 点击 **发布应用 (Publish App)** 切换到 **正式版 (In production)**。
+>   - 因为 `drive.file` 属于 Google 非敏感权限范围（仅访问由 Drawing Studio 创建或归档的目录与文件），个人项目切换到正式版**无需审核即可长期有效**！搭配 Drawing Studio 内置模型下载器与自动图库归档体验极佳。（注：如果你经常在 Google Drive 网页端手动拖入外部模型文件让系统扫描，建议保留默认的「完整网盘协同」模式。）
 
 ---
 
-## 第四步：创建「桌面应用（Desktop app）」OAuth 客户端并下载 JSON
-
-Drawing Studio 默认使用带 `S256` PKCE 的「手动复制授权码」流程，不需要公网域名，也不用配置 HTTPS 回调：
+## 第四步：创建「桌面应用（Desktop app）」客户端并下载 JSON
 
 1. 打开创建客户端页面（直跳链接）：
    - 👉 [创建 OAuth 客户端 ID](https://console.cloud.google.com/auth/clients/create)
    - （查看已有凭证列表：[API 与服务 → 凭据](https://console.cloud.google.com/apis/credentials)）
 2. **应用类型 (Application type)** 选择：**桌面应用 (Desktop app)**。
-   - *注：仅当你打算在带有 HTTPS 域名的 VPS 上使用「同源弹窗回调 (Web)」时，才改选「Web 应用」并填写界面提示的 `/api/oauth/colab/callback` 与 `/api/oauth/drive/callback`。大多数本地 Windows / Mac / Linux / 手机 / Termux / Docker 用户直接使用 **桌面应用** 即可。*
+   - *注：桌面应用天生支持本机任意端口 `127.0.0.1` 自动回环监听，无需配置任何重定向 URI。若你部署在带公网 HTTPS 域名的服务器上并希望使用同源 Web 回调，也可选择「Web 应用」并将面板高级设置里的 `/api/oauth/colab/callback` 与 `/api/oauth/drive/callback` 加入重定向 URI。*
 3. 名称保持默认或填 `Drawing Studio Desktop`，点击 **创建 (Create)**。
-4. 在弹出窗口点击 **下载 JSON (Download JSON)**，保存文件（文件名通常类似 `client_secret_123456-xxxx.apps.googleusercontent.com.json`）。
+4. 在弹出窗口点击 **下载 JSON (Download JSON)**，保存 `client_secret_*.json` 文件。
 
 ---
 
-## 第五步：回到 Drawing Studio 完成授权并初始化 Drive 目录
+## 第五步：在 Drawing Studio 一键点开链接完成登录
 
-1. 登录 Drawing Studio 网页端，点击右上角 **设置（齿轮） → Google 账号授权**。
-2. （可选，如在本机终端需要代理访问 Google）确认运行环境已设置代理，或在设置内配置代理（详见下方或启动脚本 `-Proxy` 参数）。
-3. 分别展开 **Google Colab（GPU 算力）** 与 **Google Drive（模型与图库资产）** 卡片中的 **手动复制授权码 (PKCE)**：
-   - 点击 **读取 `client_secret.json`**，选中刚下载的 `client_secret_*.json`（两个账号可用同一个文件）；
-   - 点击 **生成授权链接** → 在新标签页打开链接 → 登录对应的 Google 账号并点击「继续 / 允许」；
-   - Google 最后会跳转到一个 `http://127.0.0.1:...` 地址并提示浏览器无法访问此网站——**这是完全正常的 PKCE 回环拦截！**
-   - 直接复制浏览器地址栏里的完整 URL（包含 `?code=...`）或 `code` 参数，粘贴回面板第 2 步框内并点击 **完成绑定**；
-   - 点击 **测试连通性**，确认能看到你的邮箱、可用 GPU 列表 / CU 额度以及 Drive 状态即可。
-4. 切换到顶部 **模型** 页面，点击右上角 **扫描新模型**：
-   - 首次扫描会自动在你的 Google Drive 根目录创建完整结构：
-     `DrawingStudio/models/{checkpoints,loras,vae,diffusion_models,text_encoders,seedvr2,vfi_models,...}`、`workflows/`、`outputs/projects/`。
-   - 之后只需要把下载好的公开模型上传到对应的 Drive 子目录，再点一次 **扫描新模型** 即可在工作台选中生图！
+1. 打开 Drawing Studio 网页端，点击右上角 **设置（齿轮） → 账号授权**。
+2. **首次导入一次客户端**：
+   - 在顶部提示框点击 **「上传 client_secret.json」**，选中刚下载的 JSON 文件（导入后顶部会折叠为「全局客户端已就绪」，Drive 与所有 Colab 账号自动共用）。
+3. **一键授权 Google Colab 与 Google Drive**：
+   - 直接点击卡片上的 **「一键打开授权登录」**（自动在新标签页拉起 Google 授权页），或点击 **「生成授权链接」**（在卡片内直接显示可点击、可复制的授权链接，方便复制到任意已登录指定 Gmail 的浏览器中打开）；
+   - 在 Google 页面选择对应账号并点击 **「继续 / 允许」**；
+   - **自动完成登录**：本机访问时，浏览器会自动收到「授权已完成」提示，Drawing Studio 面板在 1～2 秒内自动刷新为 **「已授权」** 并显示绑定邮箱，全程无需复制任何 URL 或授权码！
+
+---
+
+## 远程无域名 VPS / 跨手机授权方案
+
+当 Drawing Studio 运行在远程纯 IP 云服务器（非本机 `127.0.0.1`，且未配置 HTTPS 域名）时，你有两种丝滑方案完成绑定：
+
+1. **方案 A：剪贴板一键完成（通用，推荐）**
+   - 照常点击卡片上的 **「生成授权链接」** 或 **「一键打开授权登录」**，在本地电脑/手机浏览器完成 Google 授权；
+   - 浏览器跳转到 `http://127.0.0.1:...` 显示无法访问时，直接复制浏览器地址栏整串 URL；
+   - 展开卡片内授权框底部的 **「在远程无域名服务器上使用？点此一键完成」**，点击 **「读取剪贴板并完成绑定」**（或粘贴确认），即刻完成交换与落盘。
+2. **方案 B：免回调设备码登录（Device Flow，仅限 Google Drive `drive.file`）**
+   - 在 GCP 新建一个应用类型为 **「电视和输入受限设备 (TVs and Limited Input devices)」** 的 OAuth 客户端；
+   - 在 Google Drive 卡片展开 **「更多方式 / 高级设置」**，点击 **「免回调设备码链接登录」**；
+   - 面板会直接展示 `https://www.google.com/device` 链接与大号验证码，在手机或任意电脑浏览器输入验证码并点击允许，后台轮询即会自动完成登录（完全不经过任何回调地址）。
 
 ---
 
@@ -79,8 +94,8 @@ Drawing Studio 默认使用带 `S256` PKCE 的「手动复制授权码」流程�
 
 | 报错现象 | 原因 | 解决方法 |
 | :--- | :--- | :--- |
-| `403: access_denied` / 应用未完成验证 | 当前登录的 Gmail 没加进 GCP「测试用户」 | 打开 [OAuth 目标对象页](https://console.cloud.google.com/auth/audience)，把该 Gmail（Colab 号 & Drive 号都要）加入 Test users 后重试 |
-| `127.0.0.1` 拒绝连接 / 网页打不开 | OAuth 桌面应用 PKCE 授权成功后的正常本地回环跳转 | 不要关页面，直接全选复制浏览器地址栏整串 URL 贴回 Drawing Studio 第 2 步输入框 |
-| `redirect_uri_mismatch` | Client 类型错选成了配置了固定 URI 的「Web 应用」 | 新建一个 **桌面应用 (Desktop app)** 客户端并重新下载 `client_secret_*.json` |
-| `invalid_grant` / `Token has been expired or revoked` | Testing 模式下 `refresh_token` 满 7 天过期或手动撤销了权限 | 在 Drawing Studio **设置 → Google 账号授权** 用同一方式重新完成一次授权即可 |
-| 生成链接/换取 Token 超时 | 本机访问 `oauth2.googleapis.com` 需要代理 | 在终端/启动脚本配置 `HTTP_PROXY` / `HTTPS_PROXY`（Windows 见 `ops\start-windows.bat` 说明） |
+| `403: access_denied` / 应用未完成验证 | 项目处于 Testing 模式且当前登录的 Gmail 未加入测试用户 | 打开 [OAuth 目标对象页](https://console.cloud.google.com/auth/audience)，把该 Gmail（Colab 号 & Drive 号都要）加入 Test users；或 Drive 改用 `drive.file` 并发布正式版 |
+| 远程服务器上点允许后停在 `127.0.0.1` 无法访问 | 浏览器回环指向了你本地电脑而非远程服务器 | 复制地址栏完整链接，展开授权框内「在远程无域名服务器上使用？点此一键完成」，点击「读取剪贴板并完成绑定」即可 |
+| `redirect_uri_mismatch` | 客户端类型错选成了未配置回调白名单的「Web 应用」 | 新建一个 **桌面应用 (Desktop app)** 客户端并点击面板顶部「更换客户端」重新导入 JSON |
+| `invalid_grant` / `Token has been expired or revoked` | Testing 模式下 `refresh_token` 满 7 天过期或手动撤销了权限 | 点击对应卡片 **「重新授权 / 换号 → 一键打开授权登录」** 重新点一次允许即可（Drive 也可切换 `drive.file` + 正式版永久免过期） |
+| 生成设备码或换取 Token 超时 | 服务器/本机访问 `oauth2.googleapis.com` 需要代理 | 在运行环境配置 `HTTP_PROXY` / `HTTPS_PROXY`（Windows 详见 `ops\start-windows.bat` 说明） |

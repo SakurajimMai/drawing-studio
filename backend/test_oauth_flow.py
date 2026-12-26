@@ -15,13 +15,16 @@ from . import main
 from .database import Database
 from .drive import Drive
 from .oauth_flow import (
+    DEFAULT_MANUAL_REDIRECT_URI,
+    DRIVE_FILE_SCOPES,
+    GOOGLE_DEVICE_CODE_URL,
     OAuthFlowManager,
     extract_code_and_state,
     mask_client_id,
     parse_client_config,
     pkce_pair,
 )
-from .runtime import Runtime
+from .runtime import AdapterError, Runtime
 
 
 class FakeResponse:
@@ -65,6 +68,7 @@ class OAuthHelpersTests(unittest.TestCase):
         self.assertEqual(installed['client_id'], 'cid-installed.apps.googleusercontent.com')
         self.assertEqual(installed['client_secret'], 'sec-installed')
         self.assertEqual(installed['redirect_uris'], ['http://127.0.0.1:8765/callback'])
+        self.assertEqual(installed['client_kind'], 'installed')
 
         web = parse_client_config({
             'web': {
@@ -75,6 +79,10 @@ class OAuthHelpersTests(unittest.TestCase):
         })
         self.assertEqual(web['client_id'], 'cid-web')
         self.assertEqual(web['client_secret'], 'sec-web')
+        self.assertEqual(web['client_kind'], 'web')
+
+        flat = parse_client_config({'client_id': 'cid-flat'})
+        self.assertEqual(flat['client_kind'], 'flat')
 
         with self.assertRaises(ValueError):
             parse_client_config('[1, 2, 3]')
@@ -367,3 +375,491 @@ class OAuthFlowManagerTests(unittest.IsolatedAsyncioTestCase):
                 main.auth = old_auth
         finally:
             main.db, main.runtime, main.drive, main.oauth_flows = old_db, old_rt, old_dr, old_mgr
+
+    async def test_shared_client_persistence_auto_discovery_and_secret_isolation(self):
+        mgr = self._manager(lambda *a, **kw: FakeResponse(500, {}))
+        try:
+            st0 = mgr.all_status()
+            self.assertFalse(st0['shared_client']['configured'])
+            self.assertFalse(st0['drive']['can_one_click'])
+            self.assertFalse(st0['colab']['can_one_click'])
+
+            # Auto-discovered client_secret*.json in credential directory
+            auto_file = self.root / 'client_secret_desktop.json'
+            auto_file.write_text(json.dumps({
+                'installed': {
+                    'client_id': 'auto-discovered-cid-123456.apps.googleusercontent.com',
+                    'client_secret': 'auto-sec-never-leak',
+                    'redirect_uris': ['http://localhost'],
+                }
+            }), encoding='utf-8')
+            st_auto = mgr.all_status()
+            self.assertTrue(st_auto['shared_client']['configured'])
+            self.assertEqual(st_auto['shared_client']['source'], 'auto_file')
+            self.assertEqual(st_auto['drive']['client_source'], 'auto_file')
+            self.assertEqual(st_auto['drive']['client_kind'], 'installed')
+            self.assertTrue(st_auto['drive']['can_one_click'])
+            self.assertTrue(st_auto['colab']['can_one_click'])
+            self.assertNotIn('auto-sec-never-leak', json.dumps(st_auto))
+
+            # Saving shared client writes 0600 oauth_client.json and overrides auto_file
+            shared_status = mgr.save_shared_client({
+                'client_json': json.dumps({
+                    'installed': {
+                        'client_id': 'shared-desktop-cid-999999.apps.googleusercontent.com',
+                        'client_secret': 'shared-desktop-secret-xyz',
+                        'redirect_uris': ['http://127.0.0.1:8765/callback'],
+                    }
+                })
+            })
+            shared_path = self.root / 'oauth_client.json'
+            self.assertTrue(shared_path.is_file())
+            if os.name != 'nt':
+                self.assertEqual(stat.S_IMODE(shared_path.stat().st_mode), 0o600)
+            self.assertTrue(shared_status['configured'])
+            self.assertEqual(shared_status['source'], 'shared')
+            self.assertEqual(shared_status['client_kind'], 'installed')
+            self.assertTrue(shared_status['has_client_secret'])
+            self.assertNotIn('shared-desktop-secret-xyz', json.dumps(shared_status))
+
+            st_shared = mgr.all_status()
+            for purpose in ('drive', 'colab'):
+                self.assertFalse(st_shared[purpose]['configured'])
+                self.assertTrue(st_shared[purpose]['has_client_id'])
+                self.assertTrue(st_shared[purpose]['has_client_secret'])
+                self.assertTrue(st_shared[purpose]['can_one_click'])
+                self.assertEqual(st_shared[purpose]['client_source'], 'shared')
+                self.assertEqual(st_shared[purpose]['client_kind'], 'installed')
+            self.assertNotIn('shared-desktop-secret-xyz', json.dumps(st_shared))
+
+            # Global env var takes priority over shared file, and purpose env var takes priority over global env
+            old_global = os.environ.get('DRAWING_OAUTH_CLIENT_ID')
+            old_global_sec = os.environ.get('DRAWING_OAUTH_CLIENT_SECRET')
+            old_drive = os.environ.get('DRAWING_DRIVE_CLIENT_ID')
+            try:
+                os.environ['DRAWING_OAUTH_CLIENT_ID'] = 'global-env-cid-11111111'
+                os.environ['DRAWING_OAUTH_CLIENT_SECRET'] = 'global-env-sec'
+                self.assertEqual(mgr.status('colab')['client_source'], 'env')
+                self.assertIn('global-e', mgr.status('colab')['client_id_preview'])
+
+                os.environ['DRAWING_DRIVE_CLIENT_ID'] = 'drive-env-cid-22222222'
+                self.assertEqual(mgr.status('drive')['client_source'], 'env')
+                self.assertIn('drive-en', mgr.status('drive')['client_id_preview'])
+            finally:
+                for k, prev in (
+                    ('DRAWING_OAUTH_CLIENT_ID', old_global),
+                    ('DRAWING_OAUTH_CLIENT_SECRET', old_global_sec),
+                    ('DRAWING_DRIVE_CLIENT_ID', old_drive),
+                ):
+                    if prev is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = prev
+
+            # Passing a brand-new explicit client_id without secret must NOT reuse old unrelated secret
+            started_new = mgr.start('colab', {'client_id': 'brand-new-public-cid', 'flow_mode': 'manual'})
+            flow_entry = mgr._flows[started_new['flow_id']]
+            self.assertEqual(flow_entry['client_id'], 'brand-new-public-cid')
+            self.assertEqual(flow_entry['client_secret'], '')
+            # And explicit client_id in start() updates shared oauth_client.json for cross-purpose unlock
+            saved_shared = json.loads(shared_path.read_text(encoding='utf-8'))
+            self.assertEqual(saved_shared['client_id'], 'brand-new-public-cid')
+            self.assertNotIn('client_secret', saved_shared)
+        finally:
+            await mgr.aclose()
+
+    async def test_cross_purpose_reuse_colab_to_drive_one_click_and_drive_file_scope(self):
+        mgr = self._manager(lambda *a, **kw: FakeResponse(500, {}))
+        try:
+            # Import colab credentials only (no oauth_client.json on disk) -> drive unlocks via 'cross'
+            await mgr.import_credentials('colab', {
+                'credential_json': {
+                    'client_id': 'cross-colab-cid-1234567890.apps.googleusercontent.com',
+                    'client_secret': 'cross-colab-sec-hidden',
+                    'refresh_token': '1//cross-colab-refresh',
+                },
+                'verify': False,
+            })
+            self.assertFalse((self.root / 'oauth_client.json').exists())
+
+            drive_st = mgr.status('drive')
+            self.assertFalse(drive_st['configured'])
+            self.assertTrue(drive_st['has_client_id'])
+            self.assertTrue(drive_st['has_client_secret'])
+            self.assertTrue(drive_st['can_one_click'])
+            self.assertEqual(drive_st['client_source'], 'cross')
+            self.assertNotIn('cross-colab-sec-hidden', json.dumps(drive_st))
+
+            # 1-click start Drive without passing client_id, using scope_mode='drive_file'
+            started = await mgr.start_async('drive', {'flow_mode': 'auto', 'scope_mode': 'drive_file'})
+            self.assertEqual(started['flow_mode'], 'loopback')
+            self.assertTrue(started['loopback_listening'])
+            self.assertEqual(started['scopes'], DRIVE_FILE_SCOPES)
+            q = parse_qs(urlsplit(started['auth_url']).query)
+            self.assertEqual(q['client_id'][0], 'cross-colab-cid-1234567890.apps.googleusercontent.com')
+            self.assertIn('https://www.googleapis.com/auth/drive.file', q['scope'][0])
+            self.assertNotIn('https://www.googleapis.com/auth/drive ', q['scope'][0] + ' ')
+
+            # Web client auto-selects web_callback instead of loopback
+            mgr.save_shared_client({
+                'client_json': {
+                    'web': {
+                        'client_id': 'web-only-cid-123456.apps.googleusercontent.com',
+                        'client_secret': 'web-only-sec',
+                        'redirect_uris': ['https://studio.example.com/api/oauth/drive/callback'],
+                    }
+                }
+            })
+            web_started = await mgr.start_async(
+                'drive',
+                {'flow_mode': 'auto'},
+                callback_url='https://studio.example.com/api/oauth/drive/callback',
+            )
+            self.assertEqual(web_started['flow_mode'], 'web_callback')
+            self.assertFalse(web_started['loopback_listening'])
+            self.assertEqual(web_started['redirect_uri'], 'https://studio.example.com/api/oauth/drive/callback')
+        finally:
+            await mgr.aclose()
+
+    async def test_real_loopback_http_callback_autocompletes_and_asgi_routes(self):
+        from .auth import Auth, digest
+
+        old_db, old_rt, old_dr, old_mgr, old_auth = main.db, main.runtime, main.drive, main.oauth_flows, main.auth
+        db = Database(self.root / 'studio.sqlite3')
+        db.save('settings', {
+            'id': 'main',
+            'password_hash': 'x:y',
+            'colab_credentials_file': str(self.colab_path),
+            'drive_credentials_file': str(self.drive_path),
+        })
+        rt = Runtime(lambda: db.get('settings', 'main') or {})
+        dr = Drive(lambda: db.get('settings', 'main') or {})
+
+        def responder(method, url, **kwargs):
+            if method == 'POST' and url.endswith('/token'):
+                data = kwargs.get('data') or {}
+                if data.get('code') == 'bad-upstream':
+                    raise httpx.ConnectError('network unreachable')
+                return FakeResponse(200, {
+                    'access_token': 'ya29.loopback-drive-tok',
+                    'refresh_token': '1//0g-loopback-drive-refresh',
+                    'expires_in': 3600,
+                    'scope': ' '.join(DRIVE_FILE_SCOPES),
+                })
+            if method == 'GET' and 'userinfo' in url:
+                return FakeResponse(200, {'email': 'loopback-drive@example.com'})
+            raise AssertionError(f'Unexpected call: {method} {url}')
+
+        sse_events = []
+        mgr = OAuthFlowManager(
+            rt,
+            dr,
+            http_client_factory=lambda timeout=30: FakeAsyncClient(self.calls, responder),
+            time_fn=lambda: self.now,
+            on_complete=lambda payload: (sse_events.append(payload), main.emit('oauth', payload)),
+        )
+        main.db, main.runtime, main.drive, main.oauth_flows = db, rt, dr, mgr
+        main.auth = Auth(db)
+        import time
+        session_tok = 'loopback-test-session'
+        main.auth.sessions[digest(session_tok)] = time.time() + 86400
+        listener_q = __import__('asyncio').Queue(maxsize=16)
+        main.listeners.add(listener_q)
+
+        try:
+            transport = httpx.ASGITransport(app=main.app)
+            async with httpx.AsyncClient(
+                transport=transport,
+                base_url='http://127.0.0.1:8000',
+                cookies={'drawing_session': session_tok},
+            ) as api_client:
+                # 1) Save shared desktop client once via POST /api/oauth/client
+                save_res = await api_client.post('/api/oauth/client', json={
+                    'client_json': json.dumps({
+                        'installed': {
+                            'client_id': 'desktop-1click-cid-123456.apps.googleusercontent.com',
+                            'client_secret': 'desktop-1click-secret-999',
+                            'redirect_uris': ['http://localhost'],
+                        }
+                    })
+                })
+                self.assertEqual(save_res.status_code, 200)
+                save_body = save_res.json()
+                self.assertTrue(save_body['ok'])
+                self.assertTrue(save_body['shared_client']['configured'])
+                self.assertTrue(save_body['status']['drive']['can_one_click'])
+                self.assertTrue(save_body['status']['colab']['can_one_click'])
+                self.assertNotIn('desktop-1click-secret-999', save_res.text)
+
+                # Invalid empty client returns clean HTTP 400
+                bad_client = await api_client.post('/api/oauth/client', json={'client_id': '   '})
+                self.assertEqual(bad_client.status_code, 400)
+
+                # 2) Start Drive OAuth with flow_mode='auto' -> real 127.0.0.1 loopback server
+                start_res = await api_client.post('/api/oauth/drive/start', json={
+                    'flow_mode': 'auto',
+                    'scope_mode': 'drive_file',
+                })
+                self.assertEqual(start_res.status_code, 200)
+                started = start_res.json()
+                self.assertEqual(started['flow_mode'], 'loopback')
+                self.assertTrue(started['loopback_listening'])
+                port = started['loopback_port']
+                flow_id = started['flow_id']
+                self.assertEqual(started['redirect_uri'], f'http://127.0.0.1:{port}/callback')
+
+                # 3) Poll flow while pending
+                poll_pending = await api_client.get(f'/api/oauth/flows/{flow_id}')
+                self.assertEqual(poll_pending.status_code, 200)
+                p_body = poll_pending.json()
+                self.assertEqual(p_body['status'], 'pending')
+                self.assertFalse(p_body['ok'])
+                self.assertTrue(p_body['loopback_listening'])
+
+                # 4) Exercise real loopback HTTP server over 127.0.0.1 TCP
+                async with httpx.AsyncClient(trust_env=False) as real_http:
+                    fav = await real_http.get(f'http://127.0.0.1:{port}/favicon.ico')
+                    self.assertEqual(fav.status_code, 204)
+
+                    # Wrong state is rejected with 400 without consuming the flow
+                    bad_state = await real_http.get(
+                        f'http://127.0.0.1:{port}/callback',
+                        params={'state': 'forged-state', 'code': '4/0A-forged'},
+                    )
+                    self.assertEqual(bad_state.status_code, 400)
+                    self.assertIn(flow_id, mgr._flows)
+
+                    # Real Google redirect with valid code & state auto-completes login
+                    cb_ok = await real_http.get(
+                        f'http://127.0.0.1:{port}/callback',
+                        params={'state': started['state'], 'code': '4/0A-loopback-real-code'},
+                    )
+                    self.assertEqual(cb_ok.status_code, 200)
+                    self.assertIn('Google Drive / Colab 授权成功，Drawing Studio 已自动完成登录，现在可以关闭此页面', cb_ok.text)
+                    self.assertIn('window.close()', cb_ok.text)
+
+                # Loopback server must close automatically right after completion
+                self.assertNotIn(flow_id, mgr._loopback_servers)
+                self.assertTrue(self.drive_path.is_file())
+                if os.name != 'nt':
+                    self.assertEqual(stat.S_IMODE(self.drive_path.stat().st_mode), 0o600)
+
+                # SSE event emitted with zero secrets
+                self.assertEqual(len(sse_events), 1)
+                self.assertEqual(sse_events[0]['status'], 'completed')
+                self.assertEqual(sse_events[0]['account_email'], 'loopback-drive@example.com')
+                queued_msg = listener_q.get_nowait()
+                self.assertEqual(queued_msg['event'], 'oauth')
+                self.assertNotIn('1//0g-loopback-drive-refresh', json.dumps(queued_msg))
+                self.assertNotIn('ya29.loopback-drive-tok', json.dumps(queued_msg))
+                self.assertNotIn('desktop-1click-secret-999', json.dumps(queued_msg))
+
+                # 5) Poll GET /api/oauth/flows/{flow_id} returns completed + updated oauth_status
+                poll_done = await api_client.get(f'/api/oauth/flows/{flow_id}')
+                self.assertEqual(poll_done.status_code, 200)
+                done_body = poll_done.json()
+                self.assertEqual(done_body['status'], 'completed')
+                self.assertTrue(done_body['ok'])
+                self.assertEqual(done_body['account_email'], 'loopback-drive@example.com')
+                self.assertTrue(done_body['oauth_status']['configured'])
+                self.assertNotIn('1//0g-loopback-drive-refresh', poll_done.text)
+                self.assertNotIn('ya29.loopback-drive-tok', poll_done.text)
+                self.assertNotIn('desktop-1click-secret-999', poll_done.text)
+
+                # Unknown flow_id returns expired
+                poll_unknown = await api_client.get('/api/oauth/flows/nonexistent-flow-id')
+                self.assertEqual(poll_unknown.status_code, 200)
+                self.assertEqual(poll_unknown.json()['status'], 'expired')
+
+                # 6) Upstream AdapterError on exchange returns HTTP 502 and records error flow
+                start_err = (await api_client.post('/api/oauth/colab/start', json={'flow_mode': 'manual'})).json()
+                ex_502 = await api_client.post('/api/oauth/colab/exchange', json={
+                    'flow_id': start_err['flow_id'],
+                    'code_or_url': 'bad-upstream',
+                })
+                self.assertEqual(ex_502.status_code, 502)
+                poll_err = (await api_client.get(f"/api/oauth/flows/{start_err['flow_id']}")).json()
+                self.assertEqual(poll_err['status'], 'error')
+                self.assertFalse(poll_err['ok'])
+
+                # 7) Web callback error query also records error by state in _completed_flows
+                start_cb_err = (await api_client.post('/api/oauth/colab/start', json={'flow_mode': 'web_callback'})).json()
+                cb_fail = await api_client.get(
+                    '/api/oauth/colab/callback',
+                    params={'state': start_cb_err['state'], 'error': 'access_denied'},
+                )
+                self.assertEqual(cb_fail.status_code, 400)
+                poll_cb_err = (await api_client.get(f"/api/oauth/flows/{start_cb_err['flow_id']}")).json()
+                self.assertEqual(poll_cb_err['status'], 'error')
+                self.assertIn('access_denied', poll_cb_err['error'])
+        finally:
+            main.listeners.discard(listener_q)
+            await mgr.aclose()
+            main.db, main.runtime, main.drive, main.oauth_flows, main.auth = old_db, old_rt, old_dr, old_mgr, old_auth
+
+    async def test_remote_vps_manual_exchange_fallback_on_loopback_flow_and_oserror_degrade(self):
+        from unittest.mock import patch
+
+        def responder(method, url, **kwargs):
+            if method == 'POST' and url.endswith('/token'):
+                return FakeResponse(200, {
+                    'access_token': 'ya29.vps-colab',
+                    'refresh_token': '1//0g-vps-colab-refresh',
+                    'expires_in': 3600,
+                })
+            if method == 'GET' and 'userinfo' in url:
+                return FakeResponse(200, {'email': 'vps-user@example.com'})
+            raise AssertionError(f'Unexpected call: {method} {url}')
+
+        mgr = self._manager(responder)
+        try:
+            mgr.save_shared_client({'client_id': 'vps-desktop-cid-123456', 'client_secret': 'vps-sec', 'client_kind': 'installed'})
+
+            # Start two concurrent loopback flows to verify port 8765 -> OS ephemeral port fallback
+            flow1 = await mgr.start_async('drive', {'flow_mode': 'loopback'})
+            flow2 = await mgr.start_async('colab', {'flow_mode': 'loopback'})
+            self.assertTrue(flow1['loopback_listening'])
+            self.assertTrue(flow2['loopback_listening'])
+            self.assertNotEqual(flow1['loopback_port'], flow2['loopback_port'])
+            self.assertIn(flow2['flow_id'], mgr._loopback_servers)
+
+            # Remote VPS user pastes redirected http://127.0.0.1:<port>/callback?state=...&code=... manually
+            pasted_url = f"http://127.0.0.1:{flow2['loopback_port']}/callback?state={flow2['state']}&code=4/0A-vps-pasted"
+            ex = await mgr.exchange('colab', flow_id=flow2['flow_id'], code_or_url=pasted_url)
+            self.assertTrue(ex['ok'])
+            self.assertEqual(ex['account_email'], 'vps-user@example.com')
+            # Loopback listener for flow2 closed immediately on manual exchange
+            self.assertNotIn(flow2['flow_id'], mgr._loopback_servers)
+            poll2 = await mgr.poll_flow(flow2['flow_id'])
+            self.assertEqual(poll2['status'], 'completed')
+
+            # Socket bind OSError degrades gracefully to manual mode without crashing
+            with patch('asyncio.start_server', side_effect=OSError('bind disabled')):
+                degraded = await mgr.start_async('drive', {'flow_mode': 'loopback'})
+            self.assertEqual(degraded['flow_mode'], 'manual')
+            self.assertFalse(degraded['loopback_listening'])
+            self.assertEqual(degraded['redirect_uri'], DEFAULT_MANUAL_REDIRECT_URI)
+        finally:
+            await mgr.aclose()
+
+    async def test_device_flow_polling_pending_slow_down_and_completion(self):
+        token_Step = {'count': 0}
+
+        def responder(method, url, **kwargs):
+            if method == 'POST' and url == GOOGLE_DEVICE_CODE_URL:
+                return FakeResponse(200, {
+                    'device_code': 'dev-secret-code-do-not-leak',
+                    'user_code': 'ABCD-EFGH',
+                    'verification_url': 'https://www.google.com/device',
+                    'expires_in': 1800,
+                    'interval': 5,
+                })
+            if method == 'POST' and url.endswith('/token'):
+                token_Step['count'] += 1
+                idx = token_Step['count']
+                if idx == 1:
+                    return FakeResponse(428, {'error': 'authorization_pending'})
+                if idx == 2:
+                    return FakeResponse(400, {'error': 'slow_down'})
+                return FakeResponse(200, {
+                    'access_token': 'ya29.device-drive-tok',
+                    'refresh_token': '1//0g-device-drive-ref',
+                    'expires_in': 3600,
+                    'scope': ' '.join(DRIVE_FILE_SCOPES),
+                })
+            if method == 'GET' and 'userinfo' in url:
+                return FakeResponse(200, {'email': 'device-owner@example.com'})
+            raise AssertionError(f'Unexpected call: {method} {url}')
+
+        completed_events = []
+        mgr = OAuthFlowManager(
+            self.runtime,
+            self.drive,
+            http_client_factory=lambda timeout=30: FakeAsyncClient(self.calls, responder),
+            time_fn=lambda: self.now,
+            on_complete=completed_events.append,
+        )
+        try:
+            mgr.save_shared_client({'client_id': 'tv-device-cid-123456', 'client_secret': 'tv-device-sec'})
+            started = await mgr.start_async('drive', {'flow_mode': 'device', 'scope_mode': 'drive_file'})
+            self.assertEqual(started['flow_mode'], 'device')
+            self.assertEqual(started['user_code'], 'ABCD-EFGH')
+            self.assertEqual(started['verification_url'], 'https://www.google.com/device')
+            self.assertEqual(started['auth_url'], 'https://www.google.com/device')
+            self.assertEqual(started['interval'], 5)
+            self.assertEqual(started['scopes'], DRIVE_FILE_SCOPES)
+            self.assertNotIn('dev-secret-code-do-not-leak', json.dumps(started))
+
+            fid = started['flow_id']
+
+            # 1st poll: immediate -> authorization_pending
+            p1 = await mgr.poll_flow(fid)
+            self.assertEqual(p1['status'], 'pending')
+            self.assertEqual(p1['user_code'], 'ABCD-EFGH')
+            self.assertEqual(token_Step['count'], 1)
+            self.assertNotIn('dev-secret-code-do-not-leak', json.dumps(p1))
+
+            # Poll before 5s interval -> throttled locally without hitting Google
+            self.now += 2.0
+            p_throttled = await mgr.poll_flow(fid)
+            self.assertEqual(p_throttled['status'], 'pending')
+            self.assertEqual(token_Step['count'], 1)
+
+            # 2nd upstream poll after 5s -> slow_down bumps interval from 5s to 10s
+            self.now += 3.0
+            p2 = await mgr.poll_flow(fid)
+            self.assertEqual(p2['status'], 'pending')
+            self.assertEqual(token_Step['count'], 2)
+            self.assertEqual(mgr._flows[fid]['interval'], 10)
+
+            # Poll after only 6s (< 10s new interval) -> still throttled
+            self.now += 6.0
+            await mgr.poll_flow(fid)
+            self.assertEqual(token_Step['count'], 2)
+
+            # 3rd upstream poll after full 10s -> HTTP 200 completes login!
+            self.now += 4.0
+            p3 = await mgr.poll_flow(fid)
+            self.assertEqual(token_Step['count'], 3)
+            self.assertEqual(p3['status'], 'completed')
+            self.assertTrue(p3['ok'])
+            self.assertEqual(p3['account_email'], 'device-owner@example.com')
+            self.assertTrue(p3['oauth_status']['configured'])
+            self.assertTrue(self.drive_path.is_file())
+            if os.name != 'nt':
+                self.assertEqual(stat.S_IMODE(self.drive_path.stat().st_mode), 0o600)
+            self.assertEqual(len(completed_events), 1)
+            self.assertEqual(completed_events[0]['status'], 'completed')
+            for blob in (json.dumps(p3), json.dumps(completed_events)):
+                self.assertNotIn('dev-secret-code-do-not-leak', blob)
+                self.assertNotIn('tv-device-sec', blob)
+                self.assertNotIn('1//0g-device-drive-ref', blob)
+                self.assertNotIn('ya29.device-drive-tok', blob)
+        finally:
+            await mgr.aclose()
+
+    def test_render_oauth_result_html_escapes_xss_and_supports_both_loopback_and_web_callback(self):
+        from .oauth_flow import render_oauth_result_html
+
+        loopback_ok = render_oauth_result_html(
+            ok=True,
+            purpose='drive',
+            account_email='user+<script>alert(1)</script>@example.com',
+            post_message=False,
+        )
+        self.assertIn('Google Drive / Colab 授权成功，Drawing Studio 已自动完成登录，现在可以关闭此页面', loopback_ok)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', loopback_ok)
+        self.assertNotIn('<script>alert(1)</script>', loopback_ok)
+        self.assertNotIn('studio:oauth-complete', loopback_ok)
+
+        web_err = render_oauth_result_html(
+            ok=False,
+            purpose='colab',
+            error='</script><img src=x onerror=alert(1)>',
+            account_id='account2',
+            post_message=True,
+        )
+        self.assertIn('studio:oauth-complete', web_err)
+        self.assertIn('account2', web_err)
+        self.assertNotIn('</script><img', web_err)
+        self.assertIn('\\u003c/script>', web_err)

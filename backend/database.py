@@ -20,6 +20,8 @@ _SLIM_PARAM_KEYS = (
     'source_video', 'source_video_id', 'parent_id', 'upscale',
     'project', 'album', 'resolution', 'frame_interp', 'output_fps', 'source',
     'denoise', 'n', 'batch_size', 'keyframe_frames', 'continue_frames',
+    'region_left_prompt', 'region_right_prompt', 'region_split', 'regions',
+    'template_id', 'tone_mode', 'reading_order',
 )
 
 _CARD_KEYS = (

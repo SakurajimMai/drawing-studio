@@ -1,20 +1,32 @@
 """Self-contained Google OAuth2 authorization manager for Colab and Google Drive."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
+import html
+import inspect
 import json
 import os
 import secrets
 import time
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 
-from .runtime import AdapterError, DEFAULT_COLAB_ACCOUNT_ID, normalize_colab_account_id, parse_expires_at, private_json
+from .runtime import (
+    AdapterError,
+    DEFAULT_COLAB_ACCOUNT_ID,
+    ROOT,
+    normalize_colab_account_id,
+    parse_expires_at,
+    private_json,
+)
 
 GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
+GOOGLE_DEVICE_CODE_URL = 'https://oauth2.googleapis.com/device/code'
 ALLOWED_GOOGLE_TOKEN_URIS = frozenset({
     GOOGLE_TOKEN_URL,
     'https://accounts.google.com/o/oauth2/token',
@@ -28,6 +40,12 @@ FLOW_TTL_SECONDS = 900
 MAX_PENDING_FLOWS = 64
 
 VALID_PURPOSES = ('colab', 'drive')
+
+DRIVE_FILE_SCOPES = [
+    'https://www.googleapis.com/auth/drive.file',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'openid',
+]
 
 DEFAULT_SCOPES = {
     'drive': [
@@ -71,13 +89,19 @@ def pkce_pair() -> tuple[str, str]:
 def parse_client_config(raw) -> dict:
     """Parse Google OAuth client JSON (flat, {'installed': ...}, or {'web': ...})."""
     if raw is None or raw == '':
-        return {'client_id': '', 'client_secret': '', 'redirect_uris': []}
+        return {'client_id': '', 'client_secret': '', 'redirect_uris': [], 'client_kind': ''}
     data = json.loads(raw) if isinstance(raw, str) else raw
     if not isinstance(data, dict):
         raise ValueError('OAuth 客户端配置必须是 JSON 对象')
     section = data.get('installed') or data.get('web') or data
     if not isinstance(section, dict):
         raise ValueError('OAuth 客户端配置结构无效')
+    if 'installed' in data:
+        client_kind = 'installed'
+    elif 'web' in data:
+        client_kind = 'web'
+    else:
+        client_kind = str(section.get('client_kind') or 'flat').strip() or 'flat'
     client_id = str(section.get('client_id') or '').strip()
     client_secret = str(section.get('client_secret') or '').strip()
     redirects = section.get('redirect_uris') if isinstance(section.get('redirect_uris'), list) else []
@@ -86,6 +110,7 @@ def parse_client_config(raw) -> dict:
         'client_id': client_id,
         'client_secret': client_secret,
         'redirect_uris': redirect_uris,
+        'client_kind': client_kind,
     }
 
 
@@ -136,16 +161,133 @@ def _normalize_scopes(raw_scopes, purpose: str) -> list[str]:
     return list(DEFAULT_SCOPES[purpose])
 
 
-class OAuthFlowManager:
-    """Manages interactive OAuth2 PKCE / Web callback / JSON import flows for Colab and Drive."""
+def _resolve_scopes(data: dict, purpose: str) -> list[str]:
+    raw_scopes = data.get('scopes')
+    if raw_scopes is not None:
+        if isinstance(raw_scopes, str) and raw_scopes.strip():
+            return _normalize_scopes(raw_scopes, purpose)
+        if isinstance(raw_scopes, list) and any(str(s).strip() for s in raw_scopes):
+            return _normalize_scopes(raw_scopes, purpose)
+    if purpose == 'drive' and str(data.get('scope_mode') or '').strip().lower() == 'drive_file':
+        return list(DRIVE_FILE_SCOPES)
+    return list(DEFAULT_SCOPES[purpose])
 
-    def __init__(self, runtime, drive, *, http_client_factory=None, time_fn=time.time):
+
+def render_oauth_result_html(
+    *,
+    ok: bool,
+    purpose: str,
+    account_email: str = '',
+    error: str = '',
+    account_id: str | None = None,
+    post_message: bool = False,
+) -> str:
+    label = 'Google Colab' if purpose == 'colab' else 'Google Drive'
+    if ok:
+        title = f'{label} 授权成功'
+        msg = 'Google Drive / Colab 授权成功，Drawing Studio 已自动完成登录，现在可以关闭此页面'
+        sub = f'已绑定账号：{html.escape(account_email)}' if account_email else '授权凭据已安全保存至本地 Drawing Studio。'
+        badge_bg, badge_fg, badge_text = '#dcfce7', '#15803d', 'SUCCESS'
+    else:
+        title = f'{label} 授权未完成'
+        msg = html.escape(error or '授权未完成，请返回 Drawing Studio 重试')
+        sub = '你可以关闭此页面并返回 Drawing Studio 重新发起授权。'
+        badge_bg, badge_fg, badge_text = '#fee2e2', '#b91c1c', 'ERROR'
+    safe_title = html.escape(title)
+    if post_message:
+        msg_payload = {
+            'type': 'studio:oauth-complete',
+            'purpose': purpose,
+            'ok': ok,
+            'account_email': account_email,
+            'error': error,
+        }
+        if account_id:
+            msg_payload['account_id'] = account_id
+        payload_json = json.dumps(msg_payload, ensure_ascii=False).replace('<', '\\u003c')
+        script_body = f"""(function () {{
+      var msg = {payload_json};
+      try {{
+        if (window.opener && window.location && window.location.origin) {{
+          window.opener.postMessage(msg, window.location.origin);
+        }}
+      }} catch (e) {{}}
+      if (msg.ok) {{
+        setTimeout(function () {{ try {{ window.close(); }} catch (e) {{}} }}, 1200);
+      }}
+    }})();"""
+    else:
+        script_body = 'setTimeout(() => { try { window.close(); } catch (e) {} }, 1200);' if ok else ''
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{safe_title}</title>
+  <style>
+    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f6f7f9; color: #15171c; padding: 20px; }}
+    .card {{ max-width: 480px; width: 100%; background: #fff; border: 1px solid #e2e6ed; border-radius: 14px; padding: 24px; box-shadow: 0 8px 28px rgba(0,0,0,.06); }}
+    .badge {{ display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: {badge_bg}; color: {badge_fg}; margin-bottom: 12px; }}
+    h1 {{ font-size: 18px; margin: 0 0 10px; }}
+    p {{ font-size: 14px; line-height: 1.6; color: #374151; margin: 0 0 12px; word-break: break-word; }}
+    .sub {{ font-size: 13px; color: #6b7280; margin-bottom: 16px; }}
+    button {{ border: 1px solid #d1d5db; background: #14171f; color: #fff; border-radius: 9px; padding: 8px 14px; font-size: 13px; cursor: pointer; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">{badge_text}</span>
+    <h1>{safe_title}</h1>
+    <p>{msg}</p>
+    <p class="sub">{sub}</p>
+    <button type="button" onclick="window.close()">关闭页面</button>
+  </div>
+  <script>
+    {script_body}
+  </script>
+</body>
+</html>"""
+
+
+_loopback_html_page = render_oauth_result_html
+
+
+def _extract_oauth_error_detail(payload: dict | None) -> str:
+    if not isinstance(payload, dict):
+        return ''
+    return str(payload.get('error_description') or payload.get('error') or '').strip()
+
+
+def _enrich_client_from_candidates(target: dict, candidates: list[dict]) -> dict:
+    out = dict(target)
+    cid = out.get('client_id')
+    if not cid:
+        return out
+    for cand in candidates:
+        if cand['client_id'] == cid:
+            if not out.get('client_secret') and cand.get('client_secret'):
+                out['client_secret'] = cand['client_secret']
+            if (not out.get('client_kind') or out['client_kind'] == 'flat') and cand.get('client_kind') in ('installed', 'web'):
+                out['client_kind'] = cand['client_kind']
+            if not out.get('redirect_uris') and cand.get('redirect_uris'):
+                out['redirect_uris'] = list(cand['redirect_uris'])
+    out['client_kind'] = out.get('client_kind') or 'flat'
+    return out
+
+
+class OAuthFlowManager:
+    """Manages interactive OAuth2 PKCE / Loopback / Device / Web callback / JSON import flows."""
+
+    def __init__(self, runtime, drive, *, http_client_factory=None, time_fn=time.time, on_complete=None):
         self.runtime = runtime
         self.drive = drive
         self.http_client_factory = http_client_factory or (lambda timeout=30: httpx.AsyncClient(timeout=timeout))
         self.time_fn = time_fn
+        self.on_complete = on_complete
         self._flows: dict[str, dict] = {}
         self._state_index: dict[str, str] = {}
+        self._completed_flows: dict[str, dict] = {}
+        self._loopback_servers: dict[str, asyncio.AbstractServer] = {}
 
     def _adapter(self, purpose: str):
         purpose = validate_purpose(purpose)
@@ -177,24 +319,412 @@ class OAuthFlowManager:
         except (OSError, ValueError):
             return None
 
+    def _safe_read_record(self, purpose: str, account_id: str | None = None) -> dict | None:
+        try:
+            return self._read_record(purpose, account_id=account_id)
+        except AdapterError:
+            return None
+
+    def _shared_client_path(self) -> Path:
+        if self.drive is not None:
+            return self._oauth('drive')._base_path().parent / 'oauth_client.json'
+        if self.runtime is not None:
+            return self._oauth('colab')._base_path().parent / 'oauth_client.json'
+        return (ROOT / 'config' / 'private' / 'oauth_client.json').expanduser()
+
+    def _read_shared_client(self) -> dict | None:
+        path = self._shared_client_path()
+        try:
+            if not path.is_file():
+                return None
+            parsed = parse_client_config(path.read_text(encoding='utf-8'))
+            return parsed if parsed.get('client_id') else None
+        except (OSError, ValueError):
+            return None
+
+    def _auto_discover_client_file(self) -> dict | None:
+        dirs = []
+        shared_parent = self._shared_client_path().parent
+        dirs.append(shared_parent)
+        root_dir = Path(os.environ.get('DRAWING_ROOT') or ROOT).expanduser()
+        if root_dir not in dirs:
+            dirs.append(root_dir)
+        for folder in dirs:
+            try:
+                if not folder.is_dir():
+                    continue
+                for candidate in sorted(folder.glob('client_secret*.json')):
+                    if not candidate.is_file():
+                        continue
+                    try:
+                        parsed = parse_client_config(candidate.read_text(encoding='utf-8'))
+                    except (OSError, ValueError):
+                        continue
+                    if parsed.get('client_id'):
+                        return parsed
+            except OSError:
+                continue
+        return None
+
     def _env_client(self, purpose: str) -> tuple[str, str]:
         prefix = 'DRAWING_' + purpose.upper()
         cid = os.environ.get(prefix + '_CLIENT_ID', '').strip()
         secret = os.environ.get(prefix + '_CLIENT_SECRET', '').strip()
         return cid, secret
 
+    def _global_env_client(self) -> tuple[str, str]:
+        for prefix in ('DRAWING_OAUTH', 'DRAWING_GOOGLE'):
+            cid = os.environ.get(prefix + '_CLIENT_ID', '').strip()
+            if cid:
+                secret = os.environ.get(prefix + '_CLIENT_SECRET', '').strip()
+                return cid, secret
+        return '', ''
+
+    def _persist_shared_client_fields(
+        self,
+        *,
+        client_id: str,
+        client_secret: str = '',
+        client_kind: str = 'flat',
+        redirect_uris: list[str] | None = None,
+    ) -> None:
+        record = {
+            'client_id': client_id,
+            'client_kind': str(client_kind or 'flat').strip() or 'flat',
+            'redirect_uris': list(redirect_uris or []),
+            'updated_at': self.time_fn(),
+        }
+        if client_secret:
+            record['client_secret'] = client_secret
+        private_json(self._shared_client_path(), record)
+
+    def shared_client_status(self) -> dict:
+        g_cid, g_sec = self._global_env_client()
+        env_cand = {'client_id': g_cid, 'client_secret': g_sec, 'client_kind': 'flat'} if g_cid else None
+        for cand, source in (
+            (self._read_shared_client(), 'shared'),
+            (env_cand, 'env'),
+            (self._auto_discover_client_file(), 'auto_file'),
+        ):
+            if cand and cand.get('client_id'):
+                return {
+                    'configured': True,
+                    'client_id_preview': mask_client_id(cand['client_id']),
+                    'has_client_secret': bool(cand.get('client_secret')),
+                    'client_kind': cand.get('client_kind') or 'flat',
+                    'source': source,
+                }
+        return {
+            'configured': False,
+            'client_id_preview': '',
+            'has_client_secret': False,
+            'client_kind': '',
+            'source': '',
+        }
+
+    def save_shared_client(self, payload: dict | None) -> dict:
+        data = payload if isinstance(payload, dict) else {}
+        existing_shared = self._read_shared_client() or {}
+        has_explicit_secret = False
+
+        if data.get('client_json'):
+            parsed = parse_client_config(data.get('client_json'))
+            client_id = parsed['client_id']
+            client_secret = parsed['client_secret']
+            client_kind = str(data.get('client_kind') or parsed['client_kind'] or 'flat').strip() or 'flat'
+            redirect_uris = parsed['redirect_uris']
+            has_explicit_secret = True
+        elif 'installed' in data or 'web' in data:
+            parsed = parse_client_config(data)
+            client_id = parsed['client_id']
+            client_secret = parsed['client_secret']
+            client_kind = parsed['client_kind']
+            redirect_uris = parsed['redirect_uris']
+            has_explicit_secret = True
+        else:
+            client_id = str(data.get('client_id') or '').strip()
+            has_explicit_secret = 'client_secret' in data
+            client_secret = str(data.get('client_secret') or '').strip()
+            client_kind = str(data.get('client_kind') or existing_shared.get('client_kind') or 'flat').strip() or 'flat'
+            raw_redirects = data.get('redirect_uris')
+            if isinstance(raw_redirects, list):
+                redirect_uris = [str(u).strip() for u in raw_redirects if isinstance(u, str) and u.strip()]
+            elif isinstance(raw_redirects, str) and raw_redirects.strip():
+                redirect_uris = [u.strip() for u in raw_redirects.split(',') if u.strip()]
+            elif client_id and client_id == existing_shared.get('client_id'):
+                redirect_uris = list(existing_shared.get('redirect_uris') or [])
+            else:
+                redirect_uris = []
+
+        if not client_id:
+            raise ValueError('请提供有效的 Google OAuth Client ID 或 client_secret.json')
+
+        if not client_secret and not has_explicit_secret and client_id == existing_shared.get('client_id'):
+            client_secret = str(existing_shared.get('client_secret') or '').strip()
+
+        self._persist_shared_client_fields(
+            client_id=client_id,
+            client_secret=client_secret,
+            client_kind=client_kind,
+            redirect_uris=redirect_uris,
+        )
+        return self.shared_client_status()
+
+    def _record_to_candidate(self, rec: dict | None, source: str) -> dict | None:
+        if not isinstance(rec, dict):
+            return None
+        cid = str(rec.get('client_id') or '').strip()
+        if not cid:
+            return None
+        secret = str(rec.get('client_secret') or '').strip()
+        kind = str(rec.get('client_kind') or 'flat').strip() or 'flat'
+        raw_redirects = rec.get('redirect_uris') if isinstance(rec.get('redirect_uris'), list) else []
+        redirects = [str(u).strip() for u in raw_redirects if isinstance(u, str) and u.strip()]
+        return {
+            'client_id': cid,
+            'client_secret': secret,
+            'client_kind': kind,
+            'redirect_uris': redirects,
+            'source': source,
+        }
+
+    def _stored_client_candidates(self, purpose: str, aid: str | None) -> list[dict]:
+        candidates: list[dict] = []
+
+        # 2) Purpose env vars
+        env_cid, env_secret = self._env_client(purpose)
+        if env_cid:
+            candidates.append({
+                'client_id': env_cid,
+                'client_secret': env_secret,
+                'client_kind': 'flat',
+                'redirect_uris': [],
+                'source': 'env',
+            })
+
+        # 3) Global env vars
+        g_cid, g_secret = self._global_env_client()
+        if g_cid:
+            candidates.append({
+                'client_id': g_cid,
+                'client_secret': g_secret,
+                'client_kind': 'flat',
+                'redirect_uris': [],
+                'source': 'env',
+            })
+
+        # 4) Existing credential record for purpose (and colab default fallback)
+        self_cand = self._record_to_candidate(self._safe_read_record(purpose, account_id=aid), 'self')
+        if self_cand:
+            candidates.append(self_cand)
+        if purpose == 'colab' and aid != DEFAULT_COLAB_ACCOUNT_ID:
+            def_cand = self._record_to_candidate(
+                self._safe_read_record('colab', account_id=DEFAULT_COLAB_ACCOUNT_ID),
+                'self',
+            )
+            if def_cand:
+                candidates.append(def_cand)
+
+        # 5) Saved oauth_client.json
+        shared = self._read_shared_client()
+        if shared and shared.get('client_id'):
+            candidates.append({
+                'client_id': shared['client_id'],
+                'client_secret': shared.get('client_secret') or '',
+                'client_kind': shared.get('client_kind') or 'flat',
+                'redirect_uris': list(shared.get('redirect_uris') or []),
+                'source': 'shared',
+            })
+
+        # 6) Cross-purpose credential record
+        if purpose == 'drive':
+            cross_rec = self._safe_read_record('colab', account_id=DEFAULT_COLAB_ACCOUNT_ID)
+        else:
+            cross_rec = self._safe_read_record('drive')
+        cross_cand = self._record_to_candidate(cross_rec, 'cross')
+        if cross_cand:
+            candidates.append(cross_cand)
+
+        # 7) Auto-discovered client_secret*.json
+        auto = self._auto_discover_client_file()
+        if auto and auto.get('client_id'):
+            candidates.append({
+                'client_id': auto['client_id'],
+                'client_secret': auto.get('client_secret') or '',
+                'client_kind': auto.get('client_kind') or 'flat',
+                'redirect_uris': list(auto.get('redirect_uris') or []),
+                'source': 'auto_file',
+            })
+
+        return candidates
+
+    def _resolve_client(self, purpose: str, data: dict | None = None, aid: str | None = None) -> dict:
+        data = data if isinstance(data, dict) else {}
+        stored = self._stored_client_candidates(purpose, aid)
+
+        parsed = (
+            parse_client_config(data.get('client_json'))
+            if data.get('client_json')
+            else {'client_id': '', 'client_secret': '', 'redirect_uris': [], 'client_kind': ''}
+        )
+        req_cid = str(data.get('client_id') or '').strip()
+        req_secret = str(data.get('client_secret') or '').strip()
+        explicit_cid = parsed['client_id'] or req_cid
+
+        # 1) Explicit client_json or client_id in request data
+        if explicit_cid:
+            client_secret = parsed['client_secret'] or req_secret
+            client_kind = str(data.get('client_kind') or parsed['client_kind'] or '').strip()
+            raw_req_redirects = data.get('redirect_uris') if isinstance(data.get('redirect_uris'), list) else []
+            redirect_uris = parsed['redirect_uris'] or [
+                str(u).strip() for u in raw_req_redirects if isinstance(u, str) and u.strip()
+            ]
+            return _enrich_client_from_candidates({
+                'client_id': explicit_cid,
+                'client_secret': client_secret,
+                'client_kind': client_kind or 'flat',
+                'redirect_uris': redirect_uris,
+                'source': 'request',
+            }, stored)
+
+        if stored:
+            return _enrich_client_from_candidates(stored[0], stored[1:])
+
+        return {
+            'client_id': '',
+            'client_secret': '',
+            'client_kind': '',
+            'redirect_uris': [],
+            'source': '',
+        }
+
+    def _close_loopback_server_sync(self, flow_id: str):
+        server = self._loopback_servers.pop(flow_id, None)
+        if server is not None:
+            try:
+                server.close()
+            except Exception:
+                pass
+        return server
+
+    async def _close_loopback_server(self, flow_id: str) -> None:
+        server = self._close_loopback_server_sync(flow_id)
+        if server is not None:
+            try:
+                await asyncio.wait_for(server.wait_closed(), timeout=2.0)
+            except Exception:
+                pass
+
+    async def aclose(self) -> None:
+        fids = list(self._loopback_servers.keys())
+        for fid in fids:
+            await self._close_loopback_server(fid)
+
+    async def _notify_complete(self, payload: dict) -> None:
+        if self.on_complete is None:
+            return
+        res = self.on_complete(dict(payload))
+        if inspect.isawaitable(res):
+            await res
+
+    async def _record_completion(
+        self,
+        flow_id: str,
+        *,
+        ok: bool,
+        purpose: str,
+        account_id: str | None = None,
+        account_email: str = '',
+        error: str = '',
+    ) -> dict:
+        self._prune_flows()
+        now = self.time_fn()
+        entry = {
+            'flow_id': flow_id,
+            'status': 'completed' if ok else 'error',
+            'ok': bool(ok),
+            'purpose': purpose,
+            'account_id': account_id,
+            'account_email': str(account_email or ''),
+            'error': str(error or ''),
+            'completed_at': now,
+        }
+        self._completed_flows[flow_id] = entry
+        await self._notify_complete(entry)
+        return entry
+
+    def _pop_flow(self, flow_id: str, *, close_server: bool = True) -> dict | None:
+        flow = self._flows.pop(flow_id, None)
+        if flow and flow.get('state'):
+            self._state_index.pop(flow['state'], None)
+        if close_server:
+            self._close_loopback_server_sync(flow_id)
+        return flow
+
+    async def _post_google_form(self, url: str, data: dict, *, conn_err_msg: str) -> tuple[int, dict]:
+        try:
+            async with self.http_client_factory(timeout=30) as client:
+                resp = await client.post(url, data=data)
+        except httpx.HTTPError:
+            raise AdapterError(conn_err_msg) from None
+        payload = {}
+        if resp is not None:
+            try:
+                raw = resp.json()
+                if isinstance(raw, dict):
+                    payload = raw
+            except ValueError:
+                payload = {}
+        return resp.status_code, payload
+
+    async def record_callback_error(
+        self,
+        purpose: str,
+        *,
+        state: str = '',
+        flow_id: str = '',
+        error: str = '',
+    ) -> dict | None:
+        purpose = validate_purpose(purpose)
+        self._prune_flows()
+        fid = (flow_id or '').strip()
+        if not fid and state:
+            fid = self._state_index.get(state.strip(), '')
+        if not fid:
+            return None
+        if fid in self._completed_flows:
+            return self._completed_flows[fid]
+        flow = self._flows.get(fid)
+        if not flow or flow.get('purpose') != purpose:
+            return None
+        if state and flow.get('state') and not secrets.compare_digest(state.strip(), flow['state']):
+            return None
+        self._pop_flow(fid, close_server=False)
+        await self._close_loopback_server(fid)
+        return await self._record_completion(
+            fid,
+            ok=False,
+            purpose=purpose,
+            account_id=flow.get('account_id'),
+            error=error or '授权失败',
+        )
+
     def _prune_flows(self):
         now = self.time_fn()
-        expired = [fid for fid, item in self._flows.items() if item['expires_at'] < now]
-        for fid in expired:
-            flow = self._flows.pop(fid, None)
-            if flow:
-                self._state_index.pop(flow['state'], None)
+        for fid in [fid for fid, item in self._flows.items() if item['expires_at'] < now]:
+            self._pop_flow(fid)
         while len(self._flows) >= MAX_PENDING_FLOWS:
             oldest_id = min(self._flows, key=lambda k: self._flows[k]['created_at'])
-            flow = self._flows.pop(oldest_id, None)
-            if flow:
-                self._state_index.pop(flow['state'], None)
+            self._pop_flow(oldest_id)
+
+        for fid in [
+            fid for fid, item in self._completed_flows.items()
+            if now - float(item.get('completed_at') or 0.0) > FLOW_TTL_SECONDS
+        ]:
+            self._completed_flows.pop(fid, None)
+        while len(self._completed_flows) >= MAX_PENDING_FLOWS:
+            oldest_cid = min(self._completed_flows, key=lambda k: self._completed_flows[k].get('completed_at', 0.0))
+            self._completed_flows.pop(oldest_cid, None)
 
     def _invalidate_caches(self, purpose: str):
         if purpose == 'drive' and self.drive is not None:
@@ -293,8 +823,10 @@ class OAuthFlowManager:
         aid = self._resolve_account_id(purpose, account_id)
         oauth = self._oauth(purpose, account_id=aid)
         rec = self._read_record(purpose, account_id=aid) or {}
+        resolved = self._resolve_client(purpose, None, aid)
         env_cid, _ = self._env_client(purpose)
-        client_id = str(rec.get('client_id') or '').strip()
+        g_env_cid, _ = self._global_env_client()
+        rec_client_id = str(rec.get('client_id') or '').strip()
         has_refresh = bool(str(rec.get('refresh_token') or '').strip())
         expires_at = rec.get('expires_at')
         now = self.time_fn()
@@ -307,10 +839,13 @@ class OAuthFlowManager:
             scopes = []
         result = {
             'purpose': purpose,
-            'configured': bool(oauth.path.is_file() and client_id and has_refresh),
-            'has_client_id': bool(client_id or env_cid),
-            'client_id_preview': mask_client_id(client_id or env_cid),
-            'has_client_secret': bool(rec.get('client_secret')),
+            'configured': bool(oauth.path.is_file() and rec_client_id and has_refresh),
+            'has_client_id': bool(resolved['client_id']),
+            'client_id_preview': mask_client_id(resolved['client_id']),
+            'has_client_secret': bool(resolved['client_secret']),
+            'client_kind': resolved['client_kind'],
+            'client_source': resolved['source'],
+            'can_one_click': bool(resolved['client_id']),
             'has_refresh_token': has_refresh,
             'account_email': str(rec.get('account_email') or ''),
             'scopes': scopes,
@@ -322,7 +857,7 @@ class OAuthFlowManager:
             'default_manual_redirect_uri': DEFAULT_MANUAL_REDIRECT_URI,
             'adc_redirect_uri': ADC_REDIRECT_URI,
             'callback_url': callback_url or f'/api/oauth/{purpose}/callback',
-            'env_client_configured': bool(env_cid),
+            'env_client_configured': bool(env_cid or g_env_cid),
         }
         if purpose == 'colab':
             result['account_id'] = aid
@@ -338,78 +873,52 @@ class OAuthFlowManager:
             'drive': self.status('drive', callback_url=drive_cb),
             'active_colab_account': base_oauth.active_account_id,
             'colab_accounts': self.colab_accounts(callback_url=colab_cb),
+            'shared_client': self.shared_client_status(),
         }
 
-    def start(self, purpose: str, payload: dict | None = None, *, callback_url: str | None = None) -> dict:
-        purpose = validate_purpose(purpose)
-        self._prune_flows()
-        data = payload if isinstance(payload, dict) else {}
-        aid = self._resolve_account_id(purpose, data.get('account_id'))
-        existing = self._read_record(purpose, account_id=aid) or {}
-        fallback_default = self._read_record(purpose, account_id=DEFAULT_COLAB_ACCOUNT_ID) if (purpose == 'colab' and aid != DEFAULT_COLAB_ACCOUNT_ID) else {}
-        env_cid, env_secret = self._env_client(purpose)
-
-        parsed = parse_client_config(data.get('client_json')) if data.get('client_json') else {'client_id': '', 'client_secret': '', 'redirect_uris': []}
-        req_cid = str(data.get('client_id') or '').strip()
-        req_secret = str(data.get('client_secret') or '').strip()
-
-        client_id = parsed['client_id'] or req_cid or env_cid or str(existing.get('client_id') or '').strip() or str((fallback_default or {}).get('client_id') or '').strip()
-        if not client_id:
-            raise ValueError(f'请先填写或导入 {purpose.upper()} 的 Google OAuth Client ID（或在环境变量配置）')
-
-        if parsed['client_id'] or req_cid:
-            # Explicit new client selected: only keep secret from explicit payload or matching stored client.
-            client_secret = parsed['client_secret'] or req_secret
-            if not client_secret and client_id == existing.get('client_id'):
-                client_secret = str(existing.get('client_secret') or '').strip()
-            if not client_secret and client_id == (fallback_default or {}).get('client_id'):
-                client_secret = str((fallback_default or {}).get('client_secret') or '').strip()
-            if not client_secret and client_id == env_cid:
-                client_secret = env_secret
-        else:
-            client_secret = env_secret or str(existing.get('client_secret') or '').strip() or str((fallback_default or {}).get('client_secret') or '').strip()
-
-        flow_mode = str(data.get('flow_mode') or 'manual').strip().lower()
-        if flow_mode not in ('manual', 'web_callback'):
-            raise ValueError('flow_mode 仅支持 manual 或 web_callback')
-
-        default_redirect = (callback_url or f'/api/oauth/{purpose}/callback') if flow_mode == 'web_callback' else DEFAULT_MANUAL_REDIRECT_URI
-        redirect_uri = str(data.get('redirect_uri') or '').strip()
-        if not redirect_uri and parsed['redirect_uris']:
-            if flow_mode == 'web_callback' and callback_url in parsed['redirect_uris']:
-                redirect_uri = callback_url
-            elif flow_mode == 'manual':
-                redirect_uri = parsed['redirect_uris'][0]
-        if not redirect_uri:
-            redirect_uri = default_redirect
-        if not redirect_uri.startswith(('http://', 'https://')):
-            raise ValueError('redirect_uri 必须是完整的 http:// 或 https:// 地址')
-
-        scopes = _normalize_scopes(data.get('scopes'), purpose)
+    def _build_pkce_flow_response(
+        self,
+        *,
+        flow_id: str,
+        purpose: str,
+        aid: str | None,
+        label: str,
+        flow_mode: str,
+        resolved: dict,
+        redirect_uri: str,
+        scopes: list[str],
+        loopback_listening: bool | None = None,
+        loopback_port: int | None = None,
+    ) -> dict:
         verifier, challenge = pkce_pair()
         state = secrets.token_urlsafe(24)
-        flow_id = secrets.token_urlsafe(16)
         now = self.time_fn()
 
-        self._flows[flow_id] = {
+        flow_entry = {
             'flow_id': flow_id,
             'purpose': purpose,
             'account_id': aid,
-            'label': str(data.get('label') or '').strip(),
+            'label': label,
             'flow_mode': flow_mode,
-            'client_id': client_id,
-            'client_secret': client_secret,
+            'client_id': resolved['client_id'],
+            'client_secret': resolved['client_secret'],
+            'client_kind': resolved['client_kind'],
             'redirect_uri': redirect_uri,
             'scopes': scopes,
             'code_verifier': verifier,
             'state': state,
+            'loopback_listening': bool(loopback_listening),
             'created_at': now,
             'expires_at': now + FLOW_TTL_SECONDS,
         }
+        if loopback_port is not None:
+            flow_entry['loopback_port'] = loopback_port
+
+        self._flows[flow_id] = flow_entry
         self._state_index[state] = flow_id
 
         query = urlencode({
-            'client_id': client_id,
+            'client_id': resolved['client_id'],
             'redirect_uri': redirect_uri,
             'response_type': 'code',
             'scope': ' '.join(scopes),
@@ -420,7 +929,7 @@ class OAuthFlowManager:
             'code_challenge_method': 'S256',
             'state': state,
         })
-        return {
+        resp = {
             'flow_id': flow_id,
             'purpose': purpose,
             'account_id': aid,
@@ -430,6 +939,319 @@ class OAuthFlowManager:
             'state': state,
             'scopes': scopes,
             'expires_in': FLOW_TTL_SECONDS,
+        }
+        if loopback_listening is not None:
+            resp['loopback_listening'] = bool(loopback_listening)
+        if loopback_port is not None:
+            resp['loopback_port'] = loopback_port
+        return resp
+
+    def start(self, purpose: str, payload: dict | None = None, *, callback_url: str | None = None) -> dict:
+        purpose = validate_purpose(purpose)
+        self._prune_flows()
+        data = payload if isinstance(payload, dict) else {}
+        aid = self._resolve_account_id(purpose, data.get('account_id'))
+        resolved = self._resolve_client(purpose, data, aid)
+
+        if not resolved['client_id']:
+            raise ValueError(f'请先填写或导入 {purpose.upper()} 的 Google OAuth Client ID（或在环境变量配置）')
+
+        flow_mode = str(data.get('flow_mode') or 'manual').strip().lower()
+        if flow_mode not in ('manual', 'web_callback'):
+            raise ValueError('flow_mode 仅支持 manual 或 web_callback')
+
+        default_redirect = (callback_url or f'/api/oauth/{purpose}/callback') if flow_mode == 'web_callback' else DEFAULT_MANUAL_REDIRECT_URI
+        redirect_uri = str(data.get('redirect_uri') or '').strip()
+        if not redirect_uri and resolved['redirect_uris']:
+            if flow_mode == 'web_callback' and callback_url in resolved['redirect_uris']:
+                redirect_uri = callback_url
+            elif flow_mode == 'manual' and resolved['source'] == 'request':
+                redirect_uri = resolved['redirect_uris'][0]
+        if not redirect_uri:
+            redirect_uri = default_redirect
+        if not redirect_uri.startswith(('http://', 'https://')):
+            raise ValueError('redirect_uri 必须是完整的 http:// 或 https:// 地址')
+
+        if resolved['source'] == 'request':
+            self._persist_shared_client_fields(
+                client_id=resolved['client_id'],
+                client_secret=resolved['client_secret'],
+                client_kind=resolved['client_kind'],
+                redirect_uris=resolved['redirect_uris'],
+            )
+
+        scopes = _resolve_scopes(data, purpose)
+        flow_id = secrets.token_urlsafe(16)
+        return self._build_pkce_flow_response(
+            flow_id=flow_id,
+            purpose=purpose,
+            aid=aid,
+            label=str(data.get('label') or '').strip(),
+            flow_mode=flow_mode,
+            resolved=resolved,
+            redirect_uri=redirect_uri,
+            scopes=scopes,
+        )
+
+    async def _start_loopback_listener(self, flow_id: str, purpose: str) -> tuple[asyncio.AbstractServer, int]:
+        async def _send_http(writer: asyncio.StreamWriter, status_line: str, body_html: str = '') -> None:
+            body_bytes = body_html.encode('utf-8') if body_html else b''
+            headers = [
+                f'HTTP/1.1 {status_line}',
+                'Cache-Control: no-store',
+                'Connection: close',
+                f'Content-Length: {len(body_bytes)}',
+            ]
+            if body_html:
+                headers.insert(1, 'Content-Type: text/html; charset=utf-8')
+            raw_resp = ('\r\n'.join(headers) + '\r\n\r\n').encode('ascii') + body_bytes
+            try:
+                writer.write(raw_resp)
+                await writer.drain()
+            except OSError:
+                pass
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+        async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            buf = bytearray()
+            try:
+                while b'\r\n\r\n' not in buf and b'\n\n' not in buf and len(buf) < 16384:
+                    chunk = await asyncio.wait_for(reader.read(4096), timeout=10.0)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+            except (asyncio.TimeoutError, OSError):
+                pass
+
+            if not buf:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+                return
+
+            header_text = bytes(buf[:16384]).decode('latin-1', errors='replace')
+            first_line = header_text.splitlines()[0] if header_text else ''
+            parts = first_line.split(' ')
+            if len(parts) < 2:
+                await _send_http(writer, '400 Bad Request', _loopback_html_page(ok=False, purpose=purpose, error='无效的回调请求'))
+                return
+
+            raw_target = parts[1]
+            parsed_url = urlsplit(raw_target)
+            path = parsed_url.path or '/'
+            if path == '/favicon.ico':
+                await _send_http(writer, '204 No Content')
+                return
+
+            params = parse_qs(parsed_url.query, keep_blank_values=False)
+            extracted_state = (params.get('state') or [''])[0].strip() or None
+
+            if params.get('error'):
+                flow = self._flows.get(flow_id)
+                if flow and extracted_state and flow.get('state') and not secrets.compare_digest(extracted_state, flow['state']):
+                    await _send_http(
+                        writer,
+                        '400 Bad Request',
+                        _loopback_html_page(ok=False, purpose=purpose, error='授权 state 校验不匹配'),
+                    )
+                    return
+                err = params['error'][0]
+                desc = params.get('error_description', [''])[0]
+                detail = f'{err}: {desc}' if desc else err
+                err_msg = f'Google 授权被拒绝或取消（{detail}）'
+                popped = self._pop_flow(flow_id, close_server=False)
+                await self._record_completion(
+                    flow_id,
+                    ok=False,
+                    purpose=purpose,
+                    account_id=(popped or {}).get('account_id'),
+                    error=err_msg,
+                )
+                await _send_http(writer, '400 Bad Request', _loopback_html_page(ok=False, purpose=purpose, error=err_msg))
+                self._close_loopback_server_sync(flow_id)
+                return
+
+            codes = params.get('code') or []
+            if codes:
+                code = codes[0].strip()
+                try:
+                    res = await self.exchange(
+                        purpose,
+                        flow_id=flow_id,
+                        state=extracted_state,
+                        code_or_url=code,
+                    )
+                    await _send_http(
+                        writer,
+                        '200 OK',
+                        _loopback_html_page(ok=True, purpose=purpose, account_email=res.get('account_email', '')),
+                    )
+                    self._close_loopback_server_sync(flow_id)
+                except (ValueError, AdapterError) as exc:
+                    await _send_http(
+                        writer,
+                        '400 Bad Request',
+                        _loopback_html_page(ok=False, purpose=purpose, error=str(exc)),
+                    )
+                    if flow_id not in self._flows:
+                        self._close_loopback_server_sync(flow_id)
+                return
+
+            await _send_http(
+                writer,
+                '400 Bad Request',
+                _loopback_html_page(ok=False, purpose=purpose, error='回调地址缺少 code 参数'),
+            )
+
+        for candidate_port in (8765, 0):
+            try:
+                server = await asyncio.start_server(_handle_client, host='127.0.0.1', port=candidate_port)
+                sockets = server.sockets or []
+                if not sockets:
+                    server.close()
+                    continue
+                bound_port = int(sockets[0].getsockname()[1])
+                return server, bound_port
+            except OSError:
+                if candidate_port == 0:
+                    raise
+                continue
+        raise OSError('无法绑定本地回调端口')
+
+    async def start_async(self, purpose: str, payload: dict | None = None, *, callback_url: str | None = None) -> dict:
+        purpose = validate_purpose(purpose)
+        self._prune_flows()
+        data = payload if isinstance(payload, dict) else {}
+        aid = self._resolve_account_id(purpose, data.get('account_id'))
+        resolved = self._resolve_client(purpose, data, aid)
+
+        if not resolved['client_id']:
+            raise ValueError(f'请先填写或导入 {purpose.upper()} 的 Google OAuth Client ID（或在环境变量配置）')
+
+        raw_mode = str(data.get('flow_mode') or 'auto').strip().lower()
+        if raw_mode not in ('auto', 'loopback', 'manual', 'web_callback', 'device'):
+            raise ValueError('flow_mode 仅支持 auto、loopback、manual、web_callback 或 device')
+
+        if raw_mode == 'auto':
+            if resolved['client_kind'] == 'web' or (
+                callback_url
+                and callback_url.startswith('https://')
+                and callback_url in resolved['redirect_uris']
+            ):
+                flow_mode = 'web_callback'
+            else:
+                flow_mode = 'loopback'
+        else:
+            flow_mode = raw_mode
+
+        if flow_mode in ('manual', 'web_callback'):
+            res = self.start(purpose, {**data, 'flow_mode': flow_mode}, callback_url=callback_url)
+            res['loopback_listening'] = False
+            return res
+
+        scopes = _resolve_scopes(data, purpose)
+
+        if resolved['source'] == 'request':
+            self._persist_shared_client_fields(
+                client_id=resolved['client_id'],
+                client_secret=resolved['client_secret'],
+                client_kind=resolved['client_kind'],
+                redirect_uris=resolved['redirect_uris'],
+            )
+
+        flow_id = secrets.token_urlsafe(16)
+        label = str(data.get('label') or '').strip()
+
+        if flow_mode == 'loopback':
+            try:
+                server, port = await self._start_loopback_listener(flow_id, purpose)
+            except OSError:
+                return self._build_pkce_flow_response(
+                    flow_id=flow_id,
+                    purpose=purpose,
+                    aid=aid,
+                    label=label,
+                    flow_mode='manual',
+                    resolved=resolved,
+                    redirect_uri=DEFAULT_MANUAL_REDIRECT_URI,
+                    scopes=scopes,
+                    loopback_listening=False,
+                )
+            self._loopback_servers[flow_id] = server
+            redirect_uri = f'http://127.0.0.1:{port}/callback'
+            return self._build_pkce_flow_response(
+                flow_id=flow_id,
+                purpose=purpose,
+                aid=aid,
+                label=label,
+                flow_mode='loopback',
+                resolved=resolved,
+                redirect_uri=redirect_uri,
+                scopes=scopes,
+                loopback_listening=True,
+                loopback_port=port,
+            )
+
+        # flow_mode == 'device'
+        status_code, resp_json = await self._post_google_form(
+            GOOGLE_DEVICE_CODE_URL,
+            {'client_id': resolved['client_id'], 'scope': ' '.join(scopes)},
+            conn_err_msg='连接 Google 设备授权服务器失败，请检查 VPS 出网或代理设置',
+        )
+        if status_code != 200:
+            err_detail = _extract_oauth_error_detail(resp_json)
+            suffix = f'：{err_detail}' if err_detail else ''
+            raise ValueError(f'申请 Google 设备验证码失败（HTTP {status_code}{suffix}）')
+        device_code = str(resp_json.get('device_code') or '').strip()
+        user_code = str(resp_json.get('user_code') or '').strip()
+        if not device_code or not user_code:
+            raise AdapterError('Google 设备授权响应缺少 device_code 或 user_code')
+        verification_url = str(
+            resp_json.get('verification_url')
+            or resp_json.get('verification_uri')
+            or 'https://www.google.com/device'
+        ).strip()
+        interval = max(1, int(resp_json.get('interval') or 5))
+        expires_in = int(resp_json.get('expires_in') or FLOW_TTL_SECONDS)
+        now = self.time_fn()
+
+        self._flows[flow_id] = {
+            'flow_id': flow_id,
+            'purpose': purpose,
+            'account_id': aid,
+            'label': label,
+            'flow_mode': 'device',
+            'client_id': resolved['client_id'],
+            'client_secret': resolved['client_secret'],
+            'client_kind': resolved['client_kind'],
+            'device_code': device_code,
+            'user_code': user_code,
+            'verification_url': verification_url,
+            'interval': interval,
+            'poll_interval': 0.0,
+            'last_poll_at': 0.0,
+            'scopes': scopes,
+            'state': '',
+            'loopback_listening': False,
+            'created_at': now,
+            'expires_at': now + expires_in,
+        }
+        return {
+            'flow_id': flow_id,
+            'purpose': purpose,
+            'account_id': aid,
+            'flow_mode': 'device',
+            'auth_url': verification_url,
+            'verification_url': verification_url,
+            'user_code': user_code,
+            'interval': interval,
+            'scopes': scopes,
+            'expires_in': expires_in,
         }
 
     async def _fetch_userinfo(self, access_token: str) -> str:
@@ -445,65 +1267,8 @@ class OAuthFlowManager:
             pass
         return ''
 
-    async def exchange(
-        self,
-        purpose: str,
-        *,
-        flow_id: str | None = None,
-        state: str | None = None,
-        code_or_url: str = '',
-    ) -> dict:
-        purpose = validate_purpose(purpose)
-        self._prune_flows()
-        code, extracted_state = extract_code_and_state(code_or_url)
-        lookup_state = (extracted_state or state or '').strip()
-
-        fid = (flow_id or '').strip()
-        if not fid and lookup_state:
-            fid = self._state_index.get(lookup_state, '')
-        flow = self._flows.get(fid)
-        if not flow or flow['purpose'] != purpose:
-            raise ValueError('授权会话不存在或已过期，请重新生成授权链接')
-        if flow['expires_at'] < self.time_fn():
-            self._flows.pop(fid, None)
-            self._state_index.pop(flow['state'], None)
-            raise ValueError('授权会话已过期，请重新生成授权链接')
-        if extracted_state and not secrets.compare_digest(extracted_state, flow['state']):
-            raise ValueError('授权 state 校验不匹配，已拒绝防止跨站回调攻击')
-        if state and not secrets.compare_digest(state.strip(), flow['state']):
-            raise ValueError('授权 state 校验不匹配')
-
-        # Consume single-use flow atomically before external token exchange.
-        self._flows.pop(fid, None)
-        self._state_index.pop(flow['state'], None)
-
-        form = {
-            'grant_type': 'authorization_code',
-            'code': code,
-            'client_id': flow['client_id'],
-            'redirect_uri': flow['redirect_uri'],
-            'code_verifier': flow['code_verifier'],
-        }
-        if flow['client_secret']:
-            form['client_secret'] = flow['client_secret']
-
-        try:
-            async with self.http_client_factory(timeout=30) as client:
-                resp = await client.post(GOOGLE_TOKEN_URL, data=form)
-        except httpx.HTTPError:
-            raise AdapterError('连接 Google OAuth 令牌服务器失败，请检查 VPS 出网或代理设置') from None
-
-        if resp.status_code != 200:
-            err_detail = ''
-            try:
-                err_json = resp.json()
-                err_detail = err_json.get('error_description') or err_json.get('error') or ''
-            except ValueError:
-                pass
-            suffix = f'：{err_detail}' if err_detail else ''
-            raise ValueError(f'授权码换取令牌失败（HTTP {resp.status_code}{suffix}）')
-
-        token_data = resp.json()
+    async def _save_exchanged_tokens(self, flow: dict, token_data: dict) -> str:
+        purpose = flow['purpose']
         access_token = str(token_data.get('access_token') or '').strip()
         if not access_token:
             raise AdapterError('Google 未返回 access_token')
@@ -528,8 +1293,10 @@ class OAuthFlowManager:
             'account_email': email,
             'updated_at': self.time_fn(),
         }
-        if flow['client_secret']:
+        if flow.get('client_secret'):
             record['client_secret'] = flow['client_secret']
+        if flow.get('client_kind') in ('installed', 'web'):
+            record['client_kind'] = flow['client_kind']
         if purpose == 'colab' and flow.get('label'):
             record['label'] = flow['label']
         elif purpose == 'colab' and existing.get('label'):
@@ -538,6 +1305,189 @@ class OAuthFlowManager:
         oauth = self._oauth(purpose, account_id=aid)
         private_json(oauth.path, record)
         self._invalidate_caches(purpose)
+        return email
+
+    async def poll_flow(self, flow_id: str) -> dict:
+        fid = str(flow_id or '').strip()
+        self._prune_flows()
+
+        if fid in self._completed_flows:
+            entry = self._completed_flows[fid]
+            return {
+                **entry,
+                'oauth_status': self.status(entry['purpose'], account_id=entry.get('account_id')),
+            }
+
+        now = self.time_fn()
+        flow = self._flows.get(fid)
+        if not flow or flow['expires_at'] < now:
+            if flow:
+                self._pop_flow(fid, close_server=False)
+                await self._close_loopback_server(fid)
+            return {'flow_id': fid, 'status': 'expired', 'ok': False}
+
+        def _pending() -> dict:
+            cur_now = self.time_fn()
+            return {
+                'flow_id': fid,
+                'status': 'pending',
+                'ok': False,
+                'purpose': flow['purpose'],
+                'account_id': flow.get('account_id'),
+                'flow_mode': flow['flow_mode'],
+                'loopback_listening': bool(flow.get('loopback_listening')),
+                'user_code': flow.get('user_code', ''),
+                'verification_url': flow.get('verification_url', ''),
+                'expires_in': max(0, int(flow['expires_at'] - cur_now)),
+            }
+
+        if flow['flow_mode'] == 'device' and (now - float(flow.get('last_poll_at') or 0.0)) >= float(flow.get('poll_interval') or 0.0):
+            flow['last_poll_at'] = now
+            flow['poll_interval'] = flow['interval']
+            form = {
+                'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+                'device_code': flow['device_code'],
+                'client_id': flow['client_id'],
+            }
+            if flow.get('client_secret'):
+                form['client_secret'] = flow['client_secret']
+
+            status_code, payload = await self._post_google_form(
+                GOOGLE_TOKEN_URL,
+                form,
+                conn_err_msg='连接 Google OAuth 令牌服务器失败，请检查 VPS 出网或代理设置',
+            )
+
+            if status_code == 200 and str(payload.get('access_token') or '').strip():
+                self._pop_flow(fid)
+                purpose = flow['purpose']
+                aid = flow.get('account_id') if purpose == 'colab' else None
+                try:
+                    email = await self._save_exchanged_tokens(flow, payload)
+                except (ValueError, AdapterError) as exc:
+                    entry = await self._record_completion(
+                        fid,
+                        ok=False,
+                        purpose=purpose,
+                        account_id=aid,
+                        error=str(exc),
+                    )
+                    return {
+                        **entry,
+                        'oauth_status': self.status(purpose, account_id=aid),
+                    }
+                entry = await self._record_completion(
+                    fid,
+                    ok=True,
+                    purpose=purpose,
+                    account_id=aid,
+                    account_email=email,
+                )
+                return {
+                    **entry,
+                    'oauth_status': self.status(purpose, account_id=aid),
+                }
+
+            err_code = str(payload.get('error') or '').strip()
+            err_desc = str(payload.get('error_description') or '').strip()
+            if err_code == 'authorization_pending':
+                return _pending()
+            if err_code == 'slow_down':
+                flow['interval'] = int(flow.get('interval') or 5) + 5
+                flow['poll_interval'] = flow['interval']
+                return _pending()
+
+            self._pop_flow(fid)
+            purpose = flow['purpose']
+            aid = flow.get('account_id') if purpose == 'colab' else None
+            detail = f'{err_code}: {err_desc}' if (err_code and err_desc) else (err_desc or err_code or f'HTTP {status_code}')
+            err_msg = f'Google 设备授权失败（{detail}）'
+            entry = await self._record_completion(
+                fid,
+                ok=False,
+                purpose=purpose,
+                account_id=aid,
+                error=err_msg,
+            )
+            return {
+                **entry,
+                'oauth_status': self.status(purpose, account_id=aid),
+            }
+
+        return _pending()
+
+    async def exchange(
+        self,
+        purpose: str,
+        *,
+        flow_id: str | None = None,
+        state: str | None = None,
+        code_or_url: str = '',
+    ) -> dict:
+        purpose = validate_purpose(purpose)
+        self._prune_flows()
+        code, extracted_state = extract_code_and_state(code_or_url)
+        lookup_state = (extracted_state or state or '').strip()
+
+        fid = (flow_id or '').strip()
+        if not fid and lookup_state:
+            fid = self._state_index.get(lookup_state, '')
+        flow = self._flows.get(fid)
+        if not flow or flow['purpose'] != purpose or flow.get('flow_mode') == 'device':
+            raise ValueError('授权会话不存在或已过期，请重新生成授权链接')
+        if flow['expires_at'] < self.time_fn():
+            self._pop_flow(fid, close_server=False)
+            await self._close_loopback_server(fid)
+            raise ValueError('授权会话已过期，请重新生成授权链接')
+        if extracted_state and not secrets.compare_digest(extracted_state, flow['state']):
+            raise ValueError('授权 state 校验不匹配，已拒绝防止跨站回调攻击')
+        if state and not secrets.compare_digest(state.strip(), flow['state']):
+            raise ValueError('授权 state 校验不匹配')
+
+        # Consume single-use flow atomically before external token exchange.
+        # Close loopback socket synchronously so this never deadlocks inside loopback handler.
+        self._pop_flow(fid)
+
+        aid = flow.get('account_id') if purpose == 'colab' else None
+        form = {
+            'grant_type': 'authorization_code',
+            'code': code,
+            'client_id': flow['client_id'],
+            'redirect_uri': flow['redirect_uri'],
+            'code_verifier': flow['code_verifier'],
+        }
+        if flow['client_secret']:
+            form['client_secret'] = flow['client_secret']
+
+        try:
+            status_code, token_data = await self._post_google_form(
+                GOOGLE_TOKEN_URL,
+                form,
+                conn_err_msg='连接 Google OAuth 令牌服务器失败，请检查 VPS 出网或代理设置',
+            )
+            if status_code != 200:
+                err_detail = _extract_oauth_error_detail(token_data)
+                suffix = f'：{err_detail}' if err_detail else ''
+                raise ValueError(f'授权码换取令牌失败（HTTP {status_code}{suffix}）')
+
+            email = await self._save_exchanged_tokens(flow, token_data)
+        except (ValueError, AdapterError) as exc:
+            await self._record_completion(
+                fid,
+                ok=False,
+                purpose=purpose,
+                account_id=aid,
+                error=str(exc),
+            )
+            raise
+
+        await self._record_completion(
+            fid,
+            ok=True,
+            purpose=purpose,
+            account_id=aid,
+            account_email=email,
+        )
         return {
             'ok': True,
             'purpose': purpose,
@@ -584,14 +1534,13 @@ class OAuthFlowManager:
             form = {'grant_type': 'refresh_token', 'client_id': client_id, 'refresh_token': refresh_token}
             if client_secret:
                 form['client_secret'] = client_secret
-            try:
-                async with self.http_client_factory(timeout=30) as client:
-                    resp = await client.post(GOOGLE_TOKEN_URL, data=form)
-            except httpx.HTTPError:
-                raise AdapterError('校验 refresh_token 时无法连接 Google 授权服务器') from None
-            if resp.status_code != 200:
-                raise ValueError(f'导入的 refresh_token 校验失败（HTTP {resp.status_code}）')
-            token_data = resp.json()
+            status_code, token_data = await self._post_google_form(
+                GOOGLE_TOKEN_URL,
+                form,
+                conn_err_msg='校验 refresh_token 时无法连接 Google 授权服务器',
+            )
+            if status_code != 200:
+                raise ValueError(f'导入的 refresh_token 校验失败（HTTP {status_code}）')
             access_token = str(token_data.get('access_token') or '').strip()
             if not access_token:
                 raise ValueError('导入验证失败：响应缺少 access_token')

@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef } from 'react';
-import { X, ImageIcon, AlertCircle, ChevronDown } from 'lucide-react';
+import { X, ImageIcon, AlertCircle, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { buildPageNumbers } from './galleryPagination.js';
 import { formatRetainedSyncProgress } from './taskData.js';
 
 export function Button({ children, primary = false, className = '', ...props }) {
@@ -230,6 +231,7 @@ export function Modal({ title, onClose, children, wide = false, className = '' }
         aria-label={title}
         className={`modal ${wide ? 'wide' : ''} ${className}`.trim()}
       >
+        <div className="modal-sheet-handle" aria-hidden="true" />
         <header className="modal-header">
           <h2>{title}</h2>
           <IconButton icon={X} label="关闭弹窗" onClick={() => onCloseRef.current?.()} />
@@ -254,13 +256,7 @@ export function Section({ title, children, action }) {
 
 export function Fold({ title, children, open = false, memory }) {
   const key = 'studio-fold-' + (memory || title);
-  const [expanded, setExpanded] = React.useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem(key)) ?? open;
-    } catch {
-      return open;
-    }
-  });
+  const [expanded, setExpanded] = React.useState(() => loadStoredJson(key, open));
   return (
     <details
       className="fold"
@@ -286,6 +282,7 @@ export function NumberField({ label, value, onChange, ...props }) {
     <Field label={label}>
       <input
         type="number"
+        inputMode="decimal"
         step="any"
         value={value ?? ''}
         onChange={e => onChange(e.target.value === '' ? '' : Number(e.target.value))}
@@ -468,4 +465,119 @@ export function words(value) {
     : typeof value === 'string'
       ? value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
       : [];
+}
+
+export function loadStoredJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) ?? fallback : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function copyToClipboard(text) {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+    throw new Error('clipboard_unavailable');
+  }
+  await navigator.clipboard.writeText(String(text ?? ''));
+}
+
+export async function readFromClipboard() {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+    const err = new Error('clipboard_unavailable');
+    err.code = 'clipboard_unavailable';
+    throw err;
+  }
+  return String((await navigator.clipboard.readText()) ?? '');
+}
+
+export async function copyWithFeedback(
+  text,
+  {
+    copiedKey,
+    flashCopied,
+    setNotice,
+    setError,
+    successMsg = '已复制到剪贴板',
+    fallbackMsg = '剪贴板写入失败，请手动选中复制',
+    trim = false,
+  } = {},
+) {
+  const val = trim ? String(text ?? '').trim() : String(text ?? '');
+  if (trim && !val) return false;
+  try {
+    await copyToClipboard(val);
+    if (flashCopied) flashCopied(copiedKey !== undefined ? copiedKey : val);
+    const msg = typeof successMsg === 'function' ? successMsg(val) : successMsg;
+    if (msg) setNotice?.(msg);
+    return true;
+  } catch {
+    const err = typeof fallbackMsg === 'function' ? fallbackMsg(val) : fallbackMsg;
+    if (setError) setError(err);
+    else if (err) setNotice?.(err);
+    return false;
+  }
+}
+
+export function useCopyFeedback(timeoutMs = 1500) {
+  const [copiedKey, setCopiedKey] = React.useState('');
+  const timerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+
+  const flashCopied = React.useCallback(key => {
+    setCopiedKey(key);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setCopiedKey(cur => (cur === key ? '' : cur));
+    }, timeoutMs);
+  }, [timeoutMs]);
+
+  return [copiedKey, flashCopied];
+}
+
+export function PaginationBar({
+  ariaLabel,
+  summary,
+  page,
+  totalPages,
+  disabled = false,
+  onPageChange,
+  trailing = null,
+}) {
+  const pageNumbers = buildPageNumbers(page, totalPages);
+  return (
+    <div className="pagination-bar" aria-label={ariaLabel}>
+      <span className="muted small">{summary}</span>
+      <div className="page-numbers">
+        <Button className="mini-btn" disabled={page <= 1 || disabled} onClick={() => onPageChange(page - 1)}>
+          <ChevronLeft size={14} />
+          上一页
+        </Button>
+        {pageNumbers.map((item, idx) =>
+          item === '...' ? (
+            <span key={`e-${idx}`} className="page-ellipsis">…</span>
+          ) : (
+            <button
+              key={item}
+              type="button"
+              className={`page-btn ${item === page ? 'selected' : ''}`}
+              disabled={disabled}
+              onClick={() => onPageChange(item)}
+            >
+              {item}
+            </button>
+          ),
+        )}
+        <Button className="mini-btn" disabled={page >= totalPages || disabled} onClick={() => onPageChange(page + 1)}>
+          下一页
+          <ChevronRight size={14} />
+        </Button>
+      </div>
+      {trailing}
+    </div>
+  );
 }

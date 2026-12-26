@@ -4,24 +4,24 @@
 
 # Drawing Studio
 
-**ComfyUI AI 绘图/视频 · 私有大模型 LLM 托管（Qwen4 NInfer / Essay Humanizer v2.0）· Google Drive 持久化冷存 · 双端口独立 GPU 调度**
+**ComfyUI AI 绘图/视频 · 漫画/同人志/AI 短剧四阶段创作工坊 · Civitai LoRA 在线搜索直拉 Drive · 私有大模型 LLM 托管（Qwen4 NInfer / Essay Humanizer v2.0）· 极简一键 OAuth 登录 · 零侵入插件热扩展**
 
 **简体中文** · [English](./README_EN.md)
 
-[![Releases](https://img.shields.io/github/v/release/TizenryA/drawing-studio-release?style=flat-square&color=6366f1&label=Release)](https://github.com/TizenryA/drawing-studio-release/releases)
+[![Repository](https://img.shields.io/badge/GitHub-SakurajimMai%2Fdrawing--studio-6366f1?style=flat-square&logo=github)](https://github.com/SakurajimMai/drawing-studio)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](./LICENSE)
-[![Live Preview](https://img.shields.io/badge/Demo-%E5%9C%A8%E7%BA%BF%E5%89%8D%E7%AB%AF%E9%A2%84%E8%A7%88-0ea5e9.svg?style=flat-square)](https://tizenrya.github.io/drawing-studio-release/)
+[![Workflows](https://img.shields.io/badge/Workflows-45_Built--in_(37_JSON_%2B_8_Native)-0ea5e9.svg?style=flat-square)](#进阶参考与技术细节)
 [![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#快速部署)
 
-[核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [界面预览](#界面预览) · [快速部署](#快速部署) · [算力与性能参考](#算力与性能参考) · [系统架构](#系统架构) · [API 与 CLI](#api-与-cli-使用示例)
+[核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [创作工坊](#创作工坊漫画--同人志--ai-短剧) · [界面预览](#界面预览) · [快速部署](#快速部署) · [API 与 CLI](#api-与-cli-使用示例) · [模块化与插件扩展](#模块化架构与插件扩展)
 
 <br />
 
-<a href="https://tizenrya.github.io/drawing-studio-release/">
+<a href="https://github.com/SakurajimMai/drawing-studio">
   <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio 绘图工作台（深色桌面版）" width="100%" />
 </a>
 
-> **[体验在线交互前端 Demo（GitHub Pages）](https://tizenrya.github.io/drawing-studio-release/)** — 纯浏览器本地模拟，**零算力消耗**，开箱体验 **6 大工作台**、**39 个工作流**、**MOSS 可视化坐标排版器**、**一键下模目录**与 **LLM Studio**。
+> **内置零依赖交互前端 Demo 模式**（`npm run build:demo`）— 纯浏览器本地模拟，**零算力消耗**，开箱体验 **6 大工作台**、**45 个内置工作流**、**四阶段创作工坊**、**Civitai 在线拉取**、**一键 OAuth 向导**与 **LLM Studio**。
 
 </div>
 
@@ -33,10 +33,10 @@
 
 | 原则 | 实现方式 |
 | :--- | :--- |
-| **算力、存储、控制面解耦** | 控制面仅需 FastAPI + SQLite WAL + React/Vite；Colab 关机状态下依然随时管图库、调提示词、排下模与备份；Colab 与 Drive 支持两个**完全独立的 Google 账号**。 |
-| **100% 保留原生 ComfyUI + 双推理引擎** | 常驻表单映射高频参数（支持 API Format & LiteGraph JSON 导入），魔改连线一键直达 `/comfy/`；同时内建 **LLM Studio** 托管 `NInfer` 与 `llama.cpp`，生图与对话双实例隔离。 |
-| **创作全链路闭环** | 分镜批量解析 → MOSS 坐标精确排版 → 涂抹重绘 / SeedVR2 精修 → MiniMax H3 关键帧/尾段续写与 RIFE 补帧 → 按项目归档 Google Drive。 |
-| **极简私有、人机共用一队列** | 无 PostgreSQL/Redis 依赖，单库 `studio.sqlite3` 持久化；网页 UI 与 OpenAI 兼容 `/v1/*`（生图 + 对话 + Responses API）共享队列、模型库与配额账本。 |
+| **算力、存储、控制面解耦** | 控制面仅需 FastAPI + SQLite WAL + React/Vite；Colab 关机状态下依然随时管图库、搜 Civitai 下模、0 CU 拆镜拼版；Colab 与 Drive 支持**独立账号极简一键链接登录**。 |
+| **100% 保留原生 ComfyUI + 双推理引擎** | 常驻表单与 `ui_schema` 动态参数面板映射高频控制（支持 API Format & LiteGraph JSON 导入），魔改连线一键直达 `/comfy/`；内建 **LLM Studio** 托管 `NInfer` 与 `llama.cpp`，双实例隔离。 |
+| **漫剧与短剧全链路闭环** | 角色设定表锁定 → 0 CU 本地 / LLM 剧本拆镜 → 分区注意力防串色 / MOSS 坐标多格生图 → 半色调网点 + 对白气泡拼版导出 `.cbz` / MiniMax H3 竖屏短剧拼接成片 → 归档 Google Drive。 |
+| **高内聚模块化、零侵入热扩展** | 单库 `studio.sqlite3` 持久化，网页 UI 与 OpenAI 兼容 `/v1/*` 共享队列与模型库；前后端分层解耦，支持 `data/extensions/*.json` 声明式热重载扩展与 `data/plugins/*.py` 插件沙箱。 |
 
 ---
 
@@ -44,12 +44,27 @@
 
 | 工作台 | 核心能力 |
 | :--- | :--- |
-| **🎨 绘图 (`Draw`)** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious、MiniMax H3 双路线视频、SeedVR2 单图/视频精修、MOSS 可视化 JSON 坐标排版、混排分镜批量解析、涂鸦蒙版编辑器、多 LoRA 独立调节。 |
-| **⏳ 任务 (`Tasks`)** | 提交即冻结计算图快照，支持服务端分页历史、失败/取消保留 `.part` 续传进度条、多维度耗时长统计与 SSE 实时推送。 |
-| **📦 模型 (`Models`)** | 自动扫描 Google Drive 14 类目录，内置**一键下模直达 Google Drive**（HuggingFace / `hf-mirror` / Civitai / URL 直传，支持 `8 MiB` 有界流式上传或 Colab 机房带宽直传）。 |
-| **🖼️ 图库 (`Gallery`)** | 三层分级加载（`512×768` 列表缩略图 → `1600px` 预览 512 MB LRU → 无损原片 256 MB LRU & HTTP 206 视频流）、项目文件夹归档、一键复用参数/续写/抽首尾帧/打包 ZIP。 |
-| **🖥️ 机器与额度 (`Machine`)** | 多 Colab 账号槽位热切换、原生排队抢卡防降级、`High-RAM` 切换、ComfyUI 双端口 `8188/8189` 并发与 CU 消耗账本。 |
+| **🎨 绘图 (`Draw`) & 创作工坊** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious、MiniMax H3 双路线视频、SeedVR2 精修；内置**四阶段「创作工坊」**、MOSS 坐标排版、混排分镜批量解析、涂鸦蒙版、多 LoRA 触发词胶囊一键插入及 `ui_schema` 动态扩展参数面板。 |
+| **⏳ 任务 (`Tasks`)** | 提交即冻结计算图快照，支持服务端分页历史、失败/取消保留 `.part` 续传进度条、多维度耗时长统计、全局可收起悬浮任务卡与 SSE 实时推送。 |
+| **📦 模型 (`Models`) & Civitai 中心** | 自动扫描 Google Drive 14 类目录；内置 **Civitai LoRA 在线搜索、任意链接 / Version ID / AIR (`urn:air:...`) 解析与一键拉取至 Drive**（`0600` Token 持久化），以及 HuggingFace / `hf-mirror` / URL `8 MiB` 零盘流式直传。 |
+| **🖼️ 图库 (`Gallery`)** | 三层分级加载（`512×768` 列表缩略图 → `1600px` 预览 512 MB LRU → 无损原片 256 MB LRU & HTTP 206 视频流）、项目文件夹归档、一键复用参数/续写/抽首尾帧/多段视频裁剪拼接/打包 ZIP。 |
+| **🖥️ 机器与额度 (`Machine`)** | 多 Colab 账号槽位热切换、原生排队抢卡防降级、`High-RAM` 切换、ComfyUI 双端口 `8188/8189` 并发与生图/LLM 分账 CU 消耗账本。 |
 | **🧠 大模型 (`LLM Studio`)** | NInfer（Qwen4 35B-A3B L4 256K / G4 512K 满血）+ llama.cpp（Essay Humanizer v2.0 论文去 AI 味 / Qwen3.8 GGUF），OpenAI Chat / Completions / Embeddings / Responses API，Keep-Alive WS 代理池、长 Prefill SSE 心跳与可选 FRP 直连。 |
+
+> **📱 全站桌面端与移动端响应式体验**：移动端自动启用底部固定安全区主导航（含运行任务角标与 LLM 在线呼吸灯）、Bottom-Sheet 抽屉弹窗、44px+ 触控热区适配，以及设置页交互式 cURL / Python API 调用代码生成器。
+
+---
+
+## 创作工坊（漫画 · 同人志 · AI 短剧）
+
+点击绘图台顶栏 **「创作工坊」** 即可进入可视化四阶段工业流水线（无需启动 GPU 即可在 **0 CU** 下完成剧本拆镜、网点拼版嵌字与电子书打包）：
+
+| 阶段 | 核心能力与内置工作流 |
+| :--- | :--- |
+| **① 角色设定 (`Character Bible`)** | 锁定多角色外观锚点 Tag、服装特征与专属人物 LoRA 权重（自动去重合并触发词）；支持一键调用 `doujin-char-turnaround` 生成正/侧/背标准三视图设定表。 |
+| **② 剧本拆镜 (`Storyboard Director`)** | 支持 **0 CU 本地结构化规则拆镜**（自动识别角色对白、景别特写与结局高潮节拍）或调用 **LLM Studio** 智能拆解漫画分格、同人志页码与 `9:16` 竖屏短剧镜头表。 |
+| **③ 分镜出图 (`Shot Production`)** | 自动隔离各工作流烘焙参数并批量排入队列：双人同框走 `comic-illustrious-regional` 分区注意力防串色、黑白日漫走 `comic-manga-screentone`、单张多格走 `comic-moss-multipanel-hd`、封面走 `doujin-cover-cg`、竖屏短剧走 `drama-vertical-keyframe`。 |
+| **④ 拼版成册 & 短剧成片 (`Finalizer`)** | 内置中文字体（`fonts-wqy-microhei`）对白气泡自动排版、半色调网点滤镜（Screentone）、阅读顺序切换（日漫右起 `RTL` / 条漫左起 `LTR`），一键导出含 `ComicInfo.xml` 元数据的标准 **`.cbz` 漫画书**、**高清条漫长图**，或串联 MiniMax H3 关键帧续写与 `ffmpeg` 拼接导出完整竖屏短剧。 |
 
 ---
 
@@ -128,13 +143,13 @@
 
 | 运行环境 | 推荐方式 | 说明 |
 | :--- | :--- | :--- |
-| **Android 手机** | 下载 Release `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `39` 工作流，开箱免配环境 |
+| **Android 手机** | 下载 Release `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `45` 个内置工作流，开箱免配环境 |
 | **Windows 10/11** | 双击 [ops/start-windows.bat](./ops/start-windows.bat) | 自动建 `.venv`、装依赖、合并 `NO_PROXY` 前台托管 `uvicorn` 与自动弹窗 |
 | **macOS** | 双击 [ops/start-macos.command](./ops/start-macos.command) | 自动检测 Python 3.10+、装依赖、拉起浏览器控制台 |
-| **Linux / VPS** | `docker compose up -d --build` | 单容器常驻，默认监听 `127.0.0.1:8790`，配合 Caddy/Nginx HTTPS 反代 |
+| **Linux / VPS** | `docker compose up -d --build` | 单容器常驻（内置 `ffmpeg` 与 `fonts-wqy-microhei` 嵌字字体），默认监听 `127.0.0.1:8790` |
 | **Android Termux** | 一行脚本 [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | 支持 `--lan` 局域网与 Termux:Widget 桌面图标，详见 [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
 
-> **自动内置工作流**：自 `v1.0.49+` 起，后端启动时自动将仓库预置的 **31 个公开工作流 JSON + 8 个代码原生工作流（共 39 个）** 增量同步至 `data/workflows/`，**不再需要手动执行导入脚本**。
+> **自动内置工作流**：后端启动时自动将仓库预置的 **37 个公开工作流 JSON（含 6 套漫画/同人志/AI 短剧专精工作流）+ 8 个代码原生工作流（共 45 个）** 增量同步至 `data/workflows/`，绝不覆盖用户修改，**无需手动执行导入脚本**。
 
 ### Docker VPS 启动示例
 
@@ -163,12 +178,16 @@ powershell -ExecutionPolicy Bypass -File ops\start-windows.ps1 -Port 7860 -Proxy
 
 ```bash
 # Android Termux 一行部署
-curl -fsSL https://raw.githubusercontent.com/TizenryA/drawing-studio-release/main/ops/termux-oneclick.sh | bash
+curl -fsSL https://raw.githubusercontent.com/SakurajimMai/drawing-studio/main/ops/termux-oneclick.sh | bash
 ```
 
-### 配置 Google Colab 与 Google Drive 独立授权
+### 配置 Google Colab 与 Google Drive 极简一键授权
 
-登录后进入右上角 **设置 → 账号授权** 即可通过向导绑定两个独立的 Google 账号（支持手动 PKCE 授权码、同源弹窗回调或导入 JSON），详细避坑见 👉 **[docs/OAUTH_SETUP.md · GCP OAuth 手把手配置指南](./docs/OAUTH_SETUP.md)**。
+登录后进入右上角 **设置 → 账号授权**：
+- **全局仅需上传一次 `client_secret.json`**：Google Drive 与所有 Google Colab 多账号槽位自动共享客户端凭证；
+- **点开链接即完成登录**：支持本机 `127.0.0.1` 自动回环回调监听与前端自动轮询（点「允许」后 1～2 秒自动绑定为 `0600` 私有凭据，免填 Redirect URI、免粘贴授权码）；
+- **远程 VPS 与免 7 天过期支持**：纯 IP 无域名服务器支持「剪贴板一键完成绑定」与免回调设备码（Device Flow）；Drive 支持切换 **`drive.file` 非敏感权限模式**（发布 GCP 正式版无需人工审核，彻底告别 Testing 模式 7 天 Token 过期）。
+- 完整图文指引见 👉 **[docs/OAUTH_SETUP.md · GCP OAuth 一键授权配置指南](./docs/OAUTH_SETUP.md)**。
 
 ---
 
@@ -230,7 +249,7 @@ for chunk in resp:
 
 > 同时兼容 `POST /v1/responses`、`POST /v1/responses/input_tokens`、`GET /v1/models/{model_id}`（返回 `capabilities` / `supported_reasoning_efforts` 能力元数据）及单模型占位别名自动兜底重写。
 
-### 2. OpenAI SDK 同步生图（`/v1/images/generations`）
+### 2. OpenAI SDK 同步生图与 LoRA / 触发词自动挂载（`/v1/images/generations` & `/v1/images/edits`）
 
 ```python
 from openai import OpenAI
@@ -241,37 +260,48 @@ client = OpenAI(
 )
 
 result = client.images.generate(
-    model="moss_image_sft_int8_convrot.safetensors",
+    model="wai_illustrious_sdxl_v17.safetensors",
     prompt="1girl, ink wash anime editorial illustration, lantern courtyard",
     size="832x1248",
     extra_body={
         "project": "角色设定",
+        # 支持文件名简写、"name:weight"、"<lora:name:weight>" 或 {"civitai_version_id": ...}
+        "loras": ["anima_hsr_cg.safetensors:0.85"],
+        "auto_trigger_words": True,  # 自动从模型库补全已记录的 LoRA 触发词
         "comfy": {
-            "workflow_id": "moss-sft",
+            "workflow_id": "pack-illustrious-seedvr2",
             "steps": 28,
-            "cfg": 3.5,
-            "shift": 3.5,
-            "sampler": "er_sde",
-            "scheduler": "simple",
+            "cfg": 5.5,
         },
     },
 )
 ```
 
-### 3. 异步任务提交 & 纯标准库 CLI 工具
+> 设置页内置**交互式 API 调用示例生成器**（支持一键切换 `cURL` / `Python` 并自动填入当前创建的 `ds-...` 密钥，涵盖 Civitai 拉取、`/v1/images/*`、`/v1/models`、`/api/loras` 与 `/api/tasks`）。
+
+### 3. Civitai 一键拉取、异步队列 & 纯标准库 CLI 工具
 
 ```bash
 export DRAWING_URL="http://127.0.0.1:8790"
 export DRAWING_API_KEY="ds-your-api-key"
 
-# 1. 一键按工作流缺模或套装直接下模到 Google Drive（支持断点/镜像/SHA-256 校验）
+# 1. 一键解析 Civitai 任意模型链接 / Version ID / AIR URN 并直传 Google Drive
+python3 ops/download_models.py --civitai "https://civitai.com/models/123456" --wait
+python3 ops/download_models.py --civitai "urn:air:sdxl:lora:civitai:123456@789012" --wait
+
+# 2. 一键按工作流缺模或套装直接下模到 Google Drive（支持断点/镜像/SHA-256 校验）
 python3 ops/download_models.py --workflow moss-sft --mode auto --wait
 python3 ops/download_models.py --pack qwen4-l4-ninfer --hf-mirror --wait
 
-# 2. 部署 Qwen4 NInfer 或 Essay Humanizer v2.0 并做冒烟测试
+# 3. 部署 Qwen4 NInfer 或 Essay Humanizer v2.0 并做冒烟测试
 python3 ops/deploy_llm.py --preset qwen4-35b-a3b-g4-ninfer --gpu G4 --smoke-test
 
-# 3. 通过 REST 提交异步绘图任务
+# 4. 通过 REST 在线拉取 Civitai LoRA 或提交带 LoRA 的异步绘图任务
+curl -sS -X POST "$DRAWING_URL/api/civitai/pull" \
+  -H "Authorization: Bearer $DRAWING_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"input": "https://civitai.com/models/123456", "mode": "auto"}'
+
 curl -sS -X POST "$DRAWING_URL/api/tasks" \
   -H "Authorization: Bearer $DRAWING_API_KEY" \
   -H "Content-Type: application/json" \
@@ -279,20 +309,35 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
     "workflow_id": "moss-base",
     "project": "海报合集",
     "prompt": "1girl, dramatic chiaroscuro rim light, painterly illustration",
+    "loras": ["moss_oblivion_cgi_v1.safetensors:0.85"],
+    "auto_trigger_words": true,
     "width": 896, "height": 1344, "steps": 36, "cfg": 3.2, "shift": 5.0
   }'
 ```
 
 ---
 
+## 模块化架构与插件扩展
+
+前后端采用高内聚领域模块化拆分，并提供**双轨零侵入扩展机制**（升级主仓库不冲突、在线热重载即时生效）：
+
+- **后端领域包**：`backend/routers/`（9 大领域路由模块）、`backend/workflow_engine/`（`ui_schema` 推导与校验、动态加载器注册表、`WorkflowMutator`、分区注意力与 H3/SeedVR2 编译）、`backend/studio_engine/`（蓝图与拼版版式注册表、拆镜引擎、网点气泡嵌字、`.cbz` 导出）、`backend/extensions.py`（扩展与插件沙箱中心）。
+- **前端领域包**：`web/src/domain/`（数据驱动工作流分类注册表与模型同步状态）、`web/src/components/{draw,pickers,studio}/`（绘图台动态扩展表单、选择器套件、四车间创作工坊）、`web/src/demo/`（可插拔权重路由表离线 Demo）。
+- **零代码 JSON 扩展 (`data/extensions/*.json`)**：免改代码注册公开模型目录、一键资源包、第三方 ComfyUI 加载器节点映射、创作工坊蓝图与漫画分格模板，调用 `POST /api/extensions/reload` 即刻热重载。
+- **Python 插件沙箱 (`data/plugins/*.py`)**：通过 `register(ctx)` 挂载自定义鉴权 API（`/api/ext/<plugin_id>/*`）、节点图改写器（`WorkflowMutator`）与生命周期钩子，单插件异常自动隔离回滚。
+- 完整开发手册与可直接运行的示例见 👉 **[docs/EXTENSIBILITY.md · 模块化架构与插件扩展开发指南](./docs/EXTENSIBILITY.md)**。
+
+---
+
 ## 进阶参考与技术细节
 
 <details>
-<summary>📦 预置 39 个工作流清单（8 个代码原生 + 31 个开源工作流）</summary>
+<summary>📦 预置 45 个工作流清单（8 个代码原生 + 37 个开源工作流）</summary>
 
 | 类别 | 数量 | 工作流 ID | 说明 |
 | :--- | :---: | :--- | :--- |
 | **代码内置基础工作流** | 8 | `sdxl-txt2img` / `sdxl-img2img` / `sdxl-inpaint` / `sdxl-hires` / `esrgan` / `seedvr2` / `video-seedvr2` / `supir` | 自动识别 SDXL Checkpoint 与 MOSS UNET；支持 ESRGAN 与 SeedVR2 单图/视频精修 |
+| **漫画 / 同人志 / 短剧专精** | 6 | `comic-illustrious-regional` / `comic-manga-screentone` / `comic-moss-multipanel-hd` / `doujin-char-turnaround` / `doujin-cover-cg` / `drama-vertical-keyframe` | 分区注意力防双人串色、黑白日漫网点线稿、MOSS 2K 多格直出、正侧背三视图设定表、同人志封面 CG 与 9:16 竖屏短剧关键帧 |
 | **MOSS Image & 双采** | 3 | `moss-base` / `moss-sft` / `krea2-moss-dual` | MOSS Base (BF16)、MOSS SFT (INT8)、Krea2 Turbo + MOSS 双采 |
 | **MOSS Civitai 风格** | 6 | `moss-civitai-3415950` / `3426609` / `3430983` / `3433283` / `3436193` / `3441491` | Oblivion CGI、3D Character Render、2.5D/3D、Blender 3D V2 等公开风格 |
 | **Anima / Illustrious** | 6 | `anima-base` / `pack-anima-seedvr2` / `pack-illustrious-seedvr2` / `hsr-style-1852115` / `3066017` / `3069004` | 纯净 `anima-base` 基础 preset 与串联 SeedVR2 精修画风 |
