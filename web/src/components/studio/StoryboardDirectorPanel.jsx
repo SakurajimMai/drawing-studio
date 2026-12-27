@@ -44,7 +44,8 @@ export function StudioPipelineHeader({
             >
               <strong>
                 {videoPipe ? <Film size={15} /> : <Layers size={15} />}
-                <span>{pipe.name}</span>
+                <span className="pipeline-long">{pipe.name}</span>
+                <span className="pipeline-short">{{comic: '漫画', doujinshi: '同人志', short_drama: '短剧'}[pipe.id] || pipe.name}</span>
               </strong>
               <small>{pipe.subtitle}</small>
             </button>
@@ -54,15 +55,6 @@ export function StudioPipelineHeader({
 
       <div className="studio-blueprint-bar">
         <div className="row between wrap" style={{ gap: '8px' }}>
-          <div className="row wrap" style={{ gap: '6px' }}>
-            <span className="pill tone-info">参考主流工作流架构</span>
-            {(activePipeline?.reference_sources || []).map(src => (
-              <span key={src} className="pill tone-muted">{src}</span>
-            ))}
-            {!(activePipeline?.reference_sources || []).length && (
-              <span className="pill tone-muted">{activePipeline?.subtitle || '可扩展蓝图流水线'}</span>
-            )}
-          </div>
           <div className="row" style={{ gap: '6px', minWidth: '210px' }}>
             <span className="small muted" style={{ whiteSpace: 'nowrap' }}>归档项目：</span>
             <input
@@ -81,8 +73,8 @@ export function StudioPipelineHeader({
           </div>
         </div>
         {(activePipeline?.recommended_workflows || []).length > 0 && (
+          <details><summary className="muted small">配套工作流 · {activePipeline.recommended_workflows.length}</summary>
           <div className="row wrap" style={{ gap: '6px', alignItems: 'center' }}>
-            <small className="muted">配套专精 ComfyUI 工作流（点击可切到绘图台直接使用）：</small>
             {activePipeline.recommended_workflows.map(wfId => {
               const wfObj = allWorkflows.find(w => w.id === wfId);
               return (
@@ -102,6 +94,7 @@ export function StudioPipelineHeader({
               );
             })}
           </div>
+          </details>
         )}
       </div>
     </>

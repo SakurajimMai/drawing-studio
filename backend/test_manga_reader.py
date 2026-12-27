@@ -310,6 +310,12 @@ class MangaBookshelfAndSeparationTests(unittest.IsolatedAsyncioTestCase):
 
         # 5. Delete ALL underlying gallery images of the book -> page_ids becomes [] (no dead IDs!)
         batch_del = await client.post('/api/gallery/batch', json={'ids': [p1['id'], p2['id']], 'action': 'delete'})
+        self.assertEqual(batch_del.status_code, 409)
+        self.assertIn('删页与重命名测试刊', batch_del.text)
+        self.assertTrue(self.db.get('gallery', p1['id']))
+        batch_del = await client.post('/api/gallery/batch', json={
+            'ids': [p1['id'], p2['id']], 'action': 'delete', 'confirm_manga': True,
+        })
         self.assertEqual(batch_del.status_code, 200)
 
         empty_detail = (await client.get(f"/api/manga/{book['id']}")).json()
@@ -322,6 +328,7 @@ class MangaBookshelfAndSeparationTests(unittest.IsolatedAsyncioTestCase):
         fav_patch = await client.patch(f"/api/manga/{book['id']}", json={'favorite': True})
         self.assertEqual(fav_patch.status_code, 200)
         self.assertTrue(fav_patch.json()['favorite'])
+        self.assertEqual(fav_patch.json()['missing_page_count'], 2)
 
         # Re-assigning a live page via PATCH works cleanly
         recover_patch = await client.patch(f"/api/manga/{book['id']}", json={'page_ids': [p3['id']]})
@@ -334,6 +341,81 @@ class MangaBookshelfAndSeparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(del_proj.status_code, 200)
         after_proj_del = (await client.get(f"/api/manga/{book['id']}")).json()
         self.assertEqual(after_proj_del['project'], '')
+
+    async def test_chapter_integrity_and_sync(self):
+        def add(project, page, chapter=''):
+            return self.db.save('gallery', {
+                'project': project, 'params': {'page': page, 'chapter': chapter},
+            })['id']
+        for project, pages in [('漏', [1, 3]), ('重', [1, 2, 2]), ('含草稿', [1, 2, 3, None])]:
+            for page in pages:
+                add(project, page)
+        chapters = [[add('双话', p, c) for p in [1, 2]] for c in [1, 2]]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://studio.local', cookies=self.cookies) as client:
+            shelf = (await client.get('/api/manga')).json()
+            self.assertEqual(len(shelf['items']), 3)
+            self.assertEqual({i['project']: i['page_count'] for i in shelf['items']}, {'双话': 2, '含草稿': 3})
+            self.assertTrue(all(p['issues'] for p in shelf['suggested_projects'] if p['project'] in {'漏','重'}))
+            books = [b for b in shelf['items'] if b['project'] == '双话']
+            self.assertCountEqual([b['page_ids'] for b in books], chapters)
+            book = next(b for b in books if b['page_ids'] == chapters[0])
+            url = '/api/manga/' + book['id']
+            edited = await client.patch(url, json=dict(book, summary='更新'))
+            self.assertTrue(edited.json()['auto_managed'])
+            extra = add('双话', 3, 1)
+            await client.get('/api/manga')
+            self.assertEqual((await client.get(url)).json()['page_ids'], chapters[0]+[extra])
+            await client.patch(url, json={'page_ids': chapters[0][::-1]})
+            self.assertEqual((await client.patch(url, json={'auto_managed': True})).status_code, 400)
+            await client.patch(url, json={'page_ids': chapters[0]})
+            self.assertTrue((await client.patch(url, json={'auto_managed': True})).json()['auto_managed'])
+            await client.get('/api/manga')
+            self.assertEqual((await client.get(url)).json()['page_ids'], chapters[0]+[extra])
+            self.db.delete('gallery', chapters[0][1])
+            await client.get('/api/manga')
+            self.assertEqual((await client.patch(url, json={'favorite': True})).json()['missing_slots'], [2])
+            self.assertEqual((await client.get(url + '/cbz')).status_code, 409)
+
+    async def test_work_versions_and_progress(self):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://studio.local', cookies=self.cookies) as client:
+            path = '/api/studio/versions'
+            draft = dict(project='工作室', chapter='01', pipelineId='comic', script='夜', characters=[],
+                         shots=[dict(shotId='fixed')], panelSlots=[dict(rx=.25, ry=.15)])
+            saved = await client.post(path, json=draft)
+            self.assertEqual(saved.status_code, 201, saved.text)
+            version = path + '/' + saved.json()['id']
+            self.assertEqual((await client.get(version)).json()['draft'], draft)
+            self.assertEqual(len((await client.get(path)).json()), 1)
+            await client.delete(version)
+            self.assertEqual((await client.get(version)).status_code, 404)
+            self.db.save('gallery', {'id': 'long', 'params': {}})
+            book = (await client.post('/api/manga', json={'kind':'webtoon','page_ids':['long']})).json()
+            url = '/api/manga/' + book['id']
+            pos = dict(pageId='long', bookmarks=['long'], offset=.67, completed=False, updatedAt=100)
+            self.assertEqual((await client.post(url + '/progress',json=pos)).status_code, 200)
+            await client.post(url+'/progress',json=dict(pos,updatedAt=50,offset=.04))
+            progress = (await client.get(url)).json()['progress']
+            self.assertEqual(progress['offset'], .67)
+            self.assertFalse(progress['completed'])
+            self.assertEqual(progress['bookmarks'], ['long'])
+            self.assertEqual((await client.post(url+'/progress',json=dict(pos, pageId='bad'))).status_code, 409)
+
+    async def test_webtoon_roundtrip_and_partial_export(self):
+        pages = [(await self.gallery.archive('x', _png_bytes((32,48)), f'{i}.png', {}))['id'] for i in range(3)]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://studio.local', cookies=self.cookies) as client:
+            book = (await client.post('/api/manga', json={
+                'kind':'webtoon', 'page_ids':pages, 'chapter_label':'第七话', 'reading_mode':'webtoon',
+            })).json()
+            url = '/api/manga/' + book['id'] + '/cbz'
+            package = await client.get(url)
+            imported = (await client.post('/api/manga/import-cbz', files={'file': ('book.cbz', package.content)})).json()
+            for key in ['kind','chapter_label','reading_mode','page_count']:
+                self.assertEqual(book[key], imported[key])
+            page_url = '/api/gallery/' + pages[1]
+            self.assertEqual((await client.delete(page_url)).status_code, 409)
+            self.assertEqual((await client.delete(page_url+'?confirm_manga=true')).status_code, 200)
+            self.assertEqual((await client.get(url)).status_code, 409)
+            self.assertEqual((await client.get(url+'?allow_incomplete=true')).status_code, 200)
 
     async def test_reverse_timestamp_paged_projects_auto_bookshelf_chinese_chapter_nav_and_72p_volume(self):
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://studio.local', cookies=self.cookies)
@@ -445,6 +527,13 @@ class MangaBookshelfAndSeparationTests(unittest.IsolatedAsyncioTestCase):
         big_book = await client.post('/api/manga', json={'title': '72页长篇同人本', 'kind': 'doujinshi', 'project': '长篇单行本', 'page_ids': many_ids})
         self.assertEqual(big_book.status_code, 201, big_book.text)
         self.assertEqual(big_book.json()['page_count'], 72)
+        volume = await client.post('/api/studio/export-booklet', json={'item_ids': many_ids})
+        self.assertEqual(volume.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(volume.content)) as archive:
+            self.assertEqual([n for n in archive.namelist() if n != 'ComicInfo.xml'],
+                             [f'{i:03d}.png' for i in range(1, 73)])
+        over_limit = await client.post('/api/studio/export-booklet', json={'item_ids': many_ids * 5})
+        self.assertEqual(over_limit.status_code, 400)
 
         # 8. Legacy gallery_index schema without is_manga column rebuilds automatically on Database init
         with self.db.connect() as conn:

@@ -25,11 +25,13 @@ import {
 
 export { isVideoPipeline, normalizeStudioPipeline };
 
+import { identifyShot, makeId, storeProject } from './projectDrafts';
+
 const STORAGE_CHARS_KEY = 'studio-character-bible';
 const STORAGE_STORY_KEY = 'studio-creative-draft';
 
 export default function useCreativeStudioState({
-  initialPipeline = 'comic',
+  initialPipeline = 'comic', seed = {},
   baseParams = {},
   models = [],
   workflows = [],
@@ -47,59 +49,51 @@ export default function useCreativeStudioState({
     () => resolvePipelineDraft(savedDraft, startPipeline, baseParams.project),
     [savedDraft, startPipeline, baseParams.project],
   );
-  const draftsByPipelineRef = useRef({
-    ...(savedDraft && typeof savedDraft.byPipeline === 'object' ? savedDraft.byPipeline : {}),
-    ...(savedDraft?.pipelineId
-      ? {
-          [savedDraft.pipelineId]: {
-            project: savedDraft.project,
-            script: savedDraft.script,
-            shots: savedDraft.shots,
-            ...(savedDraft.byPipeline?.[savedDraft.pipelineId] || {}),
-          },
-        }
-      : {}),
-  });
-
-  const [pipelineId, setPipelineId] = useState(startPipeline);
+  const pipelineId = startPipeline;
+  const [draftId] = useState(() => seed.draftId || makeId());
+  const [chapter, setChapter] = useState(seed.chapter || '');
+  const [saveFailed, setSaveFailed] = useState(false);
   const [blueprints, setBlueprints] = useState(null);
-  const [project, setProject] = useState(initialPipeDraft.project);
+  const [project, setProject] = useState(seed.project ?? initialPipeDraft.project);
   const [characters, setCharacters] = useState(() => {
+    if (Array.isArray(seed.characters)) return seed.characters;
     const stored = loadStoredJson(STORAGE_CHARS_KEY, null);
     return Array.isArray(stored) && stored.length ? stored : DEFAULT_CHARACTER_BIBLE;
   });
-  const [stage, setStage] = useState('cast');
-  const [script, setScript] = useState(initialPipeDraft.script);
-  const [stylePreset, setStylePreset] = useState('');
-  const [aspect, setAspect] = useState('');
-  const [shotCount, setShotCount] = useState(4);
-  const [includeBookletStructure, setIncludeBookletStructure] = useState(true);
-  const [useLlm, setUseLlm] = useState(false);
-  const [shots, setShots] = useState(() => initialPipeDraft.shots);
+  const [stage, setStage] = useState(seed.stage || 'cast');
+  const [script, setScript] = useState(seed.script ?? initialPipeDraft.script);
+  const [stylePreset, setStylePreset] = useState(seed.stylePreset ?? '');
+  const [aspect, setAspect] = useState(seed.aspect ?? '');
+  const [shotCount, setShotCount] = useState(seed.shotCount ?? 4);
+  const [includeBookletStructure, setIncludeBookletStructure] = useState(seed.includeBookletStructure ?? true);
+  const [useLlm, setUseLlm] = useState(seed.useLlm ?? false);
+  const [shots, setShots] = useState(() => (seed.shots ?? initialPipeDraft.shots).map(identifyShot));
 
-  const [templateId, setTemplateId] = useState('manga-rtl-4');
-  const [readingOrder, setReadingOrder] = useState('rtl');
-  const [toneMode, setToneMode] = useState('screentone');
-  const [gutter, setGutter] = useState(20);
-  const [background, setBackground] = useState('#ffffff');
-  const [pageFooter, setPageFooter] = useState('— 01 —');
-  const [panelSlots, setPanelSlots] = useState([]);
+  const [templateId, setTemplateId] = useState(seed.templateId ?? 'manga-rtl-4');
+  const [readingOrder, setReadingOrder] = useState(seed.readingOrder ?? 'rtl');
+  const [toneMode, setToneMode] = useState(seed.toneMode ?? 'screentone');
+  const [gutter, setGutter] = useState(seed.gutter ?? 20);
+  const [background, setBackground] = useState(seed.background ?? '#ffffff');
+  const [pageFooter, setPageFooter] = useState(seed.pageFooter ?? '— 01 —');
+  const [panelSlots, setPanelSlots] = useState(seed.panelSlots ?? []);
   const [composedItem, setComposedItem] = useState(null);
-  const [bookletIds, setBookletIds] = useState([]);
-  const [bookletTitle, setBookletTitle] = useState('');
-  const [bookletAuthor, setBookletAuthor] = useState('');
+  const [bookletIds, setBookletIds] = useState(seed.bookletIds ?? []);
+  const [bookletTitle, setBookletTitle] = useState(seed.bookletTitle ?? '');
+  const [bookletAuthor, setBookletAuthor] = useState(seed.bookletAuthor ?? '');
 
-  const [h3Route, setH3Route] = useState('keyframes');
-  const [h3Precision, setH3Precision] = useState('int8');
-  const [h3Tier, setH3Tier] = useState('fast8');
-  const [frameInterp, setFrameInterp] = useState('off');
-  const [shotBindings, setShotBindings] = useState({});
-  const [concatVideoIds, setConcatVideoIds] = useState([]);
-  const [trimOverlapFrames, setTrimOverlapFrames] = useState(0);
+  const [h3Route, setH3Route] = useState(seed.h3Route ?? 'keyframes');
+  const [h3Precision, setH3Precision] = useState(seed.h3Precision ?? 'int8');
+  const [h3Tier, setH3Tier] = useState(seed.h3Tier ?? 'fast8');
+  const [frameInterp, setFrameInterp] = useState(seed.frameInterp ?? 'off');
+  const [shotBindings, setShotBindings] = useState(seed.shotBindings ?? {});
+  const [concatVideoIds, setConcatVideoIds] = useState(seed.concatVideoIds ?? []);
+  const [trimOverlapFrames, setTrimOverlapFrames] = useState(seed.trimOverlapFrames ?? 0);
 
+  const [submitted, setSubmitted] = useState(seed.submitted ?? {});
+  const [timeline, setTimeline] = useState(seed.timeline ?? {});
   const [galleryImages, setGalleryImages] = useState([]);
   const [galleryVideos, setGalleryVideos] = useState([]);
-  const [onlyProjectAssets, setOnlyProjectAssets] = useState(false);
+  const [onlyProjectAssets, setOnlyProjectAssets] = useState(seed.onlyProjectAssets ?? false);
   const assetCacheRef = useRef(new Map());
   const [busyMsg, setBusyMsg] = useState('');
   const [error, setError] = useState('');
@@ -129,6 +123,7 @@ export default function useCreativeStudioState({
   useEffect(() => {
     const pipe = pipelines.find(p => p.id === pipelineId) || pipelines[0];
     if (!pipe) return;
+    if (seed.templateId) return;
     setStylePreset(pipe.default_style || 'webtoon_color');
     setAspect(pipe.default_aspect || '2:3');
     const preferredTpl =
@@ -151,63 +146,78 @@ export default function useCreativeStudioState({
     return () => { alive = false; };
   }, []);
 
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_CHARS_KEY, JSON.stringify(characters)); } catch {}
-  }, [characters]);
+  const snapshot = useMemo(() => ({
+    draftId, pipelineId, project, chapter, script, characters,
+    stage, shots, stylePreset, aspect, shotCount, includeBookletStructure,
+    useLlm, templateId, readingOrder, toneMode, gutter, background,
+    pageFooter, panelSlots, bookletIds, bookletTitle, bookletAuthor, h3Route,
+    h3Precision, h3Tier, frameInterp, shotBindings, concatVideoIds, trimOverlapFrames,
+    onlyProjectAssets, submitted, timeline,
+  }), [
+    draftId, pipelineId, project, chapter, script, characters,
+    stage, shots, stylePreset, aspect, shotCount, includeBookletStructure,
+    useLlm, templateId, readingOrder, toneMode, gutter, background,
+    pageFooter, panelSlots, bookletIds, bookletTitle, bookletAuthor, h3Route,
+    h3Precision, h3Tier, frameInterp, shotBindings, concatVideoIds, trimOverlapFrames,
+    onlyProjectAssets, submitted, timeline,
+  ]);
 
   useEffect(() => {
-    const currentEntry = { project, script, shots };
-    draftsByPipelineRef.current = { ...draftsByPipelineRef.current, [pipelineId]: currentEntry };
     try {
-      localStorage.setItem(STORAGE_STORY_KEY, JSON.stringify({ pipelineId, ...currentEntry, byPipeline: draftsByPipelineRef.current }));
-    } catch {}
-  }, [pipelineId, project, script, shots]);
+      storeProject(snapshot);
+      setSaveFailed(false);
+    } catch { setSaveFailed(true); }
+  }, [snapshot]);
 
-  const switchPipeline = nextId => {
-    if (!nextId || nextId === pipelineId) return;
-    draftsByPipelineRef.current = { ...draftsByPipelineRef.current, [pipelineId]: { project, script, shots } };
-    const nextPipe = pipelines.find(p => p.id === nextId);
-    const restored = resolvePipelineDraft({ byPipeline: draftsByPipelineRef.current }, nextId, '');
-    const nextStory = getComposableStoryShots(restored.shots);
-    const nextTplId =
-      nextPipe?.default_template_id || nextPipe?.default_template ||
-      (nextId === 'doujinshi' ? 'manga-rtl-4' : nextId === 'comic' ? '4koma-vertical' : templateId);
-    const nextTpl = pageTemplates.find(t => t.id === nextTplId) || pageTemplates[0];
-    setError('');
-    setPipelineId(nextId);
-    setProject(restored.project);
-    setScript(restored.script);
-    setShots(restored.shots);
-    setPanelSlots(
-      Array.from({ length: nextTpl?.panels?.length || 4 }, (_, i) => ({
-        imageId: '',
-        dialogue: nextStory[i]?.dialogue || '',
-        bubbleStyle: nextStory[i]?.bubble_style || 'speech',
-      })),
-    );
-  };
-
-  const loadGalleryAssets = useCallback(async () => {
-    try {
-      const projQuery = onlyProjectAssets && project ? `&project=${enc(project)}` : '';
-      const [imgRes, vidRes] = await Promise.all([
-        api(`/api/gallery?media_type=image&order=desc&page=1&limit=48${projQuery}`),
-        api(`/api/gallery?media_type=video&order=desc&page=1&limit=30${projQuery}`),
-      ]);
-      const imgs = list(imgRes).filter(x => x.media_type !== 'video');
-      const vids = list(vidRes).filter(x => x.media_type === 'video');
-      for (const item of [...imgs, ...vids]) if (item?.id) assetCacheRef.current.set(item.id, item);
-      setGalleryImages(imgs);
-      setGalleryVideos(vids);
-    } catch {}
-  }, [onlyProjectAssets, project]);
+  const [assetQuery, setAssetQuery] = useState('');
+  const [assetPage, setAssetPage] = useState(1);
+  const [moreAssets, setMoreAssets] = useState(false);
+  const [assetRevision, setAssetRevision] = useState(0);
 
   useEffect(() => {
-    loadGalleryAssets();
-    const onDirty = () => loadGalleryAssets();
-    window.addEventListener('studio:gallery-dirty', onDirty);
-    return () => window.removeEventListener('studio:gallery-dirty', onDirty);
-  }, [loadGalleryAssets]);
+    const refresh = () => setAssetRevision(n => n + 1);
+    window.addEventListener('studio:gallery-dirty', refresh);
+    return () => window.removeEventListener('studio:gallery-dirty', refresh);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const timer = setTimeout(async () => {
+      const query = new URLSearchParams({ order: 'desc', page: assetPage, limit: 48, paginated: true,
+        project: onlyProjectAssets ? project : '', q: assetQuery.trim() });
+      try {
+        const [img, vid] = await Promise.all(['image', 'video'].map(type => api('/api/gallery?media_type=' + type + '&' + query)));
+        if (!alive) return;
+        const items = res => res.page && res.page !== assetPage ? [] : list(res);
+        for (const row of [...items(img), ...items(vid)]) assetCacheRef.current.set(row.id, row);
+        setGalleryImages(items(img).filter(x => x.media_type !== 'video'));
+        setGalleryVideos(items(vid).filter(x => x.media_type === 'video'));
+        setMoreAssets(!!(img.has_more || vid.has_more));
+      } catch (e) { if (alive) setError(e.message); }
+    }, assetQuery ? 240 : 0);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [project, onlyProjectAssets, assetPage, assetQuery, assetRevision]);
+
+  useEffect(() => {
+    setAssetPage(1);
+  }, [project, assetQuery, onlyProjectAssets]);
+
+  useEffect(() => {
+    let alive = true;
+    const ids = [...new Set([...(seed.bookletIds || []), ...(seed.concatVideoIds || []),
+      ...(seed.characters || []).map(c => c.reference),
+      ...(seed.panelSlots || []).map(p => p.imageId),
+      ...Object.values(seed.shotBindings || {}).flatMap(b => [b.firstImageId, b.lastImageId, b.sourceVideoId])].filter(Boolean))];
+    const load = async () => {
+      while (alive && ids.length) {
+        const rows = await Promise.all(ids.splice(0, 8).map(id => api('/api/gallery/' + enc(id)).catch(() => null)));
+        for (const row of rows) if (row?.id) assetCacheRef.current.set(row.id, row);
+      }
+      if (alive) setGalleryImages(old => [...old]);
+    };
+    if (ids.length) load();
+    return () => { alive = false; };
+  }, [draftId]);
 
   const activeTemplate = useMemo(
     () => pageTemplates.find(t => t.id === templateId) || pageTemplates[0],
@@ -229,6 +239,7 @@ export default function useCreativeStudioState({
 
   useEffect(() => {
     const count = activeTemplate?.panels?.length || 4;
+    if (seed.templateId && seed.templateId !== activeTemplate?.id && !blueprints) return;
     setPanelSlots(prev =>
       Array.from({ length: count }, (_, i) =>
         prev[i] || {
@@ -283,6 +294,7 @@ export default function useCreativeStudioState({
     } catch (e) { setError(e.message); } finally { setBusyMsg(''); }
   };
 
+  const [engineNote, setEngineNote] = useState('');
   const handleBreakdown = async () => {
     setError('');
     setBusyMsg(useLlm && llmRuntime?.state === 'ready' ? '正在请求 LLM Studio 导演拆镜…' : '正在拆解结构化分镜表…');
@@ -298,9 +310,15 @@ export default function useCreativeStudioState({
     };
     try {
       let res;
-      try { res = await post('/api/studio/storyboard', reqPayload); } catch { res = buildLocalStoryboard(reqPayload); }
+      try { res = await post('/api/studio/storyboard', reqPayload); }
+      catch (err) {
+        res = { ...buildLocalStoryboard(reqPayload), note: '服务请求失败，已改用浏览器拆镜。' + err.message };
+      }
+      setEngineNote(res.llm_used ? '大模型拆镜' : (res.note || (useLlm ? '大模型未就绪，已使用本地拆镜' : '本地拆镜')));
       if (Array.isArray(res?.shots) && res.shots.length) {
-        setShots(res.shots);
+        setShots(res.shots.map(identifyShot));
+        setShotBindings({});
+        setSubmitted({});
         const storyPanels = getComposableStoryShots(res.shots);
         setPanelSlots(prev =>
           Array.from({ length: activeTemplate?.panels?.length || 4 }, (_, i) => ({
@@ -316,7 +334,7 @@ export default function useCreativeStudioState({
   };
 
   const addCustomShot = () =>
-    setShots(old => [...old, buildNewCustomShot({ shotsCount: old.length, isVideoMode, activePipeline, characters })]);
+    setShots(old => [...old, identifyShot(buildNewCustomShot({ shotsCount: old.length, isVideoMode, activePipeline, characters }))]);
 
   const updateShot = (idx, patch) =>
     setShots(old => {
@@ -354,26 +372,40 @@ export default function useCreativeStudioState({
       return next;
     });
 
+  const enqueueShot = async (shot, frameKind, proj) => {
+    const payload = buildShotImageTaskPayload(shot, { ...baseParams, project: proj }, characters, allWorkflows, frameKind, models);
+    const task = await onSubmitTask({ ...payload, chapter, studio_shot_id: shot.shotId, studio_frame: frameKind });
+    if (!task?.id) throw new Error('未收到任务编号，请检查任务列表');
+    setSubmitted(old => ({ ...old, [shot.shotId + ':' + frameKind]: task.id }));
+  };
+
   const submitSingleShot = async (shot, frameKind = 'first') => {
     setError('');
     setBusyMsg(`正在提交 ${shot.title}${frameKind === 'last' ? '（尾帧）' : ''}…`);
     try {
       const proj = await ensureProjectExists(project);
-      await onSubmitTask(buildShotImageTaskPayload(shot, { ...baseParams, project: proj }, characters, allWorkflows, frameKind, models));
+      await enqueueShot(shot, frameKind, proj);
     } catch (e) { setError(e.message); } finally { setBusyMsg(''); }
   };
 
-  const submitBatchShots = async (frameKind = 'first') => {
+  const submitBatchShots = async (frameKind = 'first', resume = false) => {
     if (!shots.length) return;
     setError('');
     try {
       const proj = await ensureProjectExists(project);
+      let queued = 0;
       const targetShots = frameKind === 'last' ? shots.filter(s => s.last_frame_prompt) : shots;
       for (let i = 0; i < targetShots.length; i++) {
         setBusyMsg(`正在批量提交 (${i + 1}/${targetShots.length})：${targetShots[i].title}…`);
-        await onSubmitTask(buildShotImageTaskPayload(targetShots[i], { ...baseParams, project: proj }, characters, allWorkflows, frameKind, models));
+        const existing = submitted[targetShots[i].shotId + ':' + frameKind];
+        if (resume && existing) {
+          const task = await api('/api/tasks/' + enc(existing));
+          if (!['failed', 'cancelled', 'error'].includes(task.status)) continue;
+        }
+        await enqueueShot(targetShots[i], frameKind, proj);
+        queued++;
       }
-      setNotice?.(`已批量提交 ${targetShots.length} 个${frameKind === 'last' ? '尾帧' : '分镜'}任务至项目「${proj || '默认'}」`);
+      setNotice?.(`已批量提交 ${queued} 个${frameKind === 'last' ? '尾帧' : '分镜'}任务至项目「${proj || '默认'}」`);
     } catch (e) { setError(e.message); } finally { setBusyMsg(''); }
   };
 
@@ -404,19 +436,37 @@ export default function useCreativeStudioState({
 
   const autoFillComposerPanels = () => {
     const count = activeTemplate?.panels?.length || 4;
-    const pool = galleryImages.slice(0, count);
-    setPanelSlots(Array.from({ length: count }, (_, idx) => ({ imageId: pool[idx]?.id || '', dialogue: composableStoryShots[idx]?.dialogue || '', bubbleStyle: composableStoryShots[idx]?.bubble_style || 'speech' })));
-    setNotice?.(`已按序填入最近 ${Math.min(pool.length, count)} 张图库图片与分镜对白`);
+    const pool = composableStoryShots.slice(0, count).map(shot =>
+      galleryImages.find(row => row.params?.studio_shot_id === shot.shotId && row.params.studio_frame !== 'last'));
+    if (!pool.some(Boolean)) {
+      setError('当前素材页没有匹配这些镜号的出图，请切换素材页或手动选图');
+      return;
+    }
+    setPanelSlots(Array.from({ length: count }, (_, idx) => ({ ...panelSlots[idx], imageId: pool[idx]?.id || panelSlots[idx]?.imageId || '', dialogue: composableStoryShots[idx]?.dialogue || '', bubbleStyle: composableStoryShots[idx]?.bubble_style || 'speech' })));
+    setNotice?.(`已按镜号匹配 ${pool.filter(Boolean).length} 张图`);
   };
 
   const handleComposePage = async () => {
     setError('');
-    if (!panelSlots.some(s => s.imageId)) return setError('请至少为 1 个分格选择图库图片（可点击「一键填入最新图库图片」）');
+    if (!panelSlots.some(s => s.imageId)) return setError('请至少为 1 个分格选择图库图片，或按镜号匹配出图');
     setBusyMsg('正在渲染漫画拼版、网点滤镜与气泡嵌字…');
     try {
       const proj = await ensureProjectExists(project);
-      const bubbles = panelSlots.map((slot, idx) => (slot.dialogue?.trim() ? { panel_index: idx, text: slot.dialogue.trim(), style: slot.bubbleStyle || 'speech' } : null)).filter(Boolean);
-      const res = await post('/api/studio/compose-page', { template_id: activeTemplate.id, reading_order: readingOrder, tone_mode: toneMode, gutter: Number(gutter) || 20, background, page_footer: pageFooter, panel_images: panelSlots.map(s => s.imageId || null), bubbles, project: proj });
+      const layers = activeTemplate.panels.map((pan, i) => {
+        const slot = panelSlots[i] || {};
+        return { ...slot, label: pan.label, box: slot.box || pan.box };
+      }).sort((a, b) => (a.layer || 0) - (b.layer || 0));
+      const bubbles = layers.map((s, panel_index) => s.dialogue?.trim() ? {
+        panel_index, text: s.dialogue.trim(), style: s.bubbleStyle || 'speech',
+        rx: s.rx, ry: s.ry, font_size: s.fontSize,
+      } : null).filter(Boolean);
+      const res = await post('/api/studio/compose-page', {
+        template_id: activeTemplate.id, reading_order: readingOrder, tone_mode: toneMode,
+        gutter: Number(gutter), background, page_footer: pageFooter,
+        canvas_width: activeTemplate.canvas_width, canvas_height: activeTemplate.canvas_height,
+        panels: layers.map(({ label, box, cropX, cropY }) => ({ label, box, cropX, cropY })),
+        panel_images: layers.map(s => s.imageId || null), bubbles, project: proj, chapter,
+      });
       if (res?.item) {
         assetCacheRef.current.set(res.item.id, res.item);
         setComposedItem(res.item);
@@ -435,7 +485,7 @@ export default function useCreativeStudioState({
     setBusyMsg(fmt === 'cbz' ? '正在封装标准 ComicInfo.xml + CBZ 漫画包…' : '正在拼接竖屏条漫长图…');
     try {
       if (fmt === 'cbz') {
-        await postBlobDownload('/api/studio/export-booklet', { format: 'cbz', item_ids: bookletIds, title, author: bookletAuthor.trim(), reading_direction: readingOrder, project }, `${title}.cbz`);
+        await postBlobDownload('/api/studio/export-booklet', { format: 'cbz', item_ids: bookletIds, title, author: bookletAuthor.trim(), reading_direction: readingOrder, chapter_label: chapter, kind: pipelineId, project }, `${title}.cbz`);
         setNotice?.(`已导出标准 CBZ 漫画包：${title}.cbz（共 ${bookletIds.length} 页）`);
       } else {
         const proj = await ensureProjectExists(project);
@@ -463,6 +513,8 @@ export default function useCreativeStudioState({
         kind,
         reading_mode: readingOrder,
         project: proj,
+        chapter_label: chapter,
+        series: chapter ? proj : '',
         page_ids: bookletIds,
         cover_id: bookletIds[0],
         hide_pages_in_gallery: true,
@@ -479,7 +531,7 @@ export default function useCreativeStudioState({
 
   const handleDriveShotVideo = async (shot, idx) => {
     setError('');
-    const bind = shotBindings[idx] || {};
+    const bind = shotBindings[shot.shotId] || {};
     if (h3Route === 'continue' && !bind.sourceVideoId) return setError(`请先为「${shot.title}」选择要续写的上一段图库视频`);
     setBusyMsg(`正在准备关键帧素材并提交 ${shot.title} 视频任务…`);
     try {
@@ -497,7 +549,8 @@ export default function useCreativeStudioState({
     setBusyMsg(`正在无痕合并 ${concatVideoIds.length} 段短剧镜头视频…`);
     try {
       const proj = await ensureProjectExists(project);
-      await post('/api/gallery/concat', { ids: concatVideoIds, trim_overlap_frames: Number(trimOverlapFrames) || 0, video_crf: 15, project: proj });
+      await post('/api/gallery/concat', { ids: concatVideoIds, clips: concatVideoIds.map(id => timeline[id] || {}),
+        title: [project, chapter].filter(Boolean).join(' · '), trim_overlap_frames: Number(trimOverlapFrames) || 0, video_crf: 15, project: proj });
       window.dispatchEvent(new Event('studio:gallery-dirty'));
       await loadGalleryAssets();
       setNotice?.(`短剧成片拼接成功（共 ${concatVideoIds.length} 镜），已归档至项目「${proj || '视频镜头'}」`);
@@ -505,7 +558,9 @@ export default function useCreativeStudioState({
   };
 
   return {
-    pipelineId, pipelines, activePipeline, isVideoMode, switchPipeline, pageTemplates, activeTemplate,
+    assetQuery, setAssetQuery, assetPage, setAssetPage, moreAssets, engineNote,
+    snapshot, saveFailed, chapter, setChapter, setCharacters, timeline, setTimeline, submitted,
+    pipelineId, pipelines, activePipeline, isVideoMode, pageTemplates, activeTemplate,
     stylePresets, shotTypes, allWorkflows, loraModels, project, setProject, stage, setStage, busyMsg, error, setError,
     characters, updateCharacter, addCharacter, removeCharacter, handleBindCharacterLora,
     handleLoadCharacterTurnaround, handleSubmitCharacterTurnaround,

@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
-  ArrowLeft, BookOpen, Columns2, Download, Grid, Maximize2, Minimize2,
+  ArrowLeft, BookOpen, Bookmark, Columns2, Download, Grid, Maximize2, Minimize2,
   RotateCcw, ScrollText, SlidersHorizontal, ZoomIn, ZoomOut, ChevronLeft, ChevronRight,
 } from 'lucide-react';
 import { resolveMediaSources } from '../galleryPagination';
+import { api, enc, IS_DEMO } from '../api';
 import {
   READER_BACKGROUNDS,
+  currentProgress,
   buildReaderSpreads,
   clampReaderZoom,
   computeReaderPageDimensions,
@@ -75,7 +77,7 @@ function ReaderPageImage({ page, label, fitMode, zoom, slotCount = 1, stageSize 
         className={`manga-page-img ${loaded ? 'is-ready' : ''}`}
         width={page?.width || undefined}
         height={page?.height || undefined}
-        loading="eager"
+        loading={webtoon ? 'lazy' : 'eager'}
         draggable={false}
         onLoad={e => {
           setLoaded(true);
@@ -128,7 +130,7 @@ export default function MangaReader({
         return Math.min(list.length - 1, initialPageIndex);
       }
       if (targetBook?.id) {
-        const saved = readMangaProgressMap()[targetBook.id];
+        const saved = currentProgress(targetBook, readMangaProgressMap()[targetBook.id]);
         if (saved && typeof saved.pageIndex === 'number' && !saved.completed) {
           return Math.min(list.length - 1, Math.max(0, saved.pageIndex));
         }
@@ -140,6 +142,28 @@ export default function MangaReader({
 
   const [loadedBookId, setLoadedBookId] = useState(() => book?.id);
   const [pageIndex, setPageIndex] = useState(() => resolveStartPage(book));
+  const start = useMemo(() => currentProgress(book, readMangaProgressMap()[book.id]), [book.id]);
+  const [bookmarks, setBookmarks] = useState(() => start?.bookmarks || []);
+  const [syncError, setSyncError] = useState(false);
+  const pending = useRef(null);
+  const saveTimer = useRef();
+  const flushProgress = useCallback(() => {
+    clearTimeout(saveTimer.current);
+    const value = pending.current;
+    pending.current = null;
+    if (value && !IS_DEMO && !book.id.startsWith('adhoc-')) {
+      api(`/api/manga/${enc(book.id)}/progress`, {
+        method: 'POST', keepalive: true, body: JSON.stringify(value),
+      }).then(() => setSyncError(false)).catch(() => setSyncError(true));
+    }
+  }, [book.id]);
+  useEffect(() => {
+    window.addEventListener('pagehide', flushProgress);
+    return () => {
+      window.removeEventListener('pagehide', flushProgress);
+      flushProgress();
+    };
+  }, [flushProgress]);
   if (book?.id !== loadedBookId) {
     setLoadedBookId(book?.id);
     setReadingMode(book?.reading_mode || 'rtl');
@@ -214,13 +238,18 @@ export default function MangaReader({
 
   useEffect(() => {
     const startIdx = resolveStartPage(book);
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       if ((book?.reading_mode || 'rtl') === 'webtoon' && webtoonRefs.current[startIdx]) {
-        webtoonRefs.current[startIdx].scrollIntoView({ block: 'start' });
+        const el = webtoonRefs.current[startIdx];
+        el.scrollIntoView({ block: 'start' });
+        if (start && !start.completed && stageRef.current) {
+          stageRef.current.scrollTop += el.offsetHeight * (start.offset || 0);
+        }
       } else if (stageRef.current) {
         stageRef.current.scrollTo?.({ top: 0, left: 0 });
       }
     });
+    return () => cancelAnimationFrame(frame);
   }, [book?.id, resolveStartPage]);
 
   const isWebtoon = readingMode === 'webtoon';
@@ -237,15 +266,43 @@ export default function MangaReader({
   const spreadIndex = useMemo(() => findSpreadIndexForPage(spreads, pageIndex), [spreads, pageIndex]);
   const activeSpread = spreads[spreadIndex] || null;
 
-  // Save reading progress whenever active page changes
+  const persist = useCallback((idx, offset, completed) => {
+    if (!pages[idx]) return;
+    pending.current = saveMangaReadingProgress(book.id, idx, totalPages, undefined, {
+      pageId: pages[idx].id, offset, completed, bookmarks,
+    });
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(flushProgress, 500);
+  }, [book.id, pages, totalPages, bookmarks, flushProgress]);
+
+  const trackStrip = useCallback(() => {
+    const container = stageRef.current;
+    const nodes = webtoonRefs.current;
+    if (!container || !nodes[0]) return;
+    const top = container.getBoundingClientRect().top;
+    let idx = nodes.findIndex(el => el && el.getBoundingClientRect().bottom > top + 1);
+    if (idx < 0) idx = totalPages - 1;
+    const rect = nodes[idx]?.getBoundingClientRect();
+    if (!rect?.height) return;
+    const last = nodes[totalPages - 1]?.getBoundingClientRect();
+    const finished = Boolean(last?.height && last.bottom <= top + container.clientHeight + 2);
+    if (finished) idx = totalPages - 1;
+    setPageIndex(idx);
+    persist(idx, finished ? 1 : Math.max(0, Math.min(1, (top - rect.top) / rect.height)), finished);
+  }, [totalPages, persist]);
+
   useEffect(() => {
     if (!book?.id || book.id !== loadedBookId || !totalPages) return;
+    if (isWebtoon) {
+      const frame = requestAnimationFrame(trackStrip);
+      return () => cancelAnimationFrame(frame);
+    }
     const spreadIndices = activeSpread?.pageIndices || [pageIndex];
     const reachedEnd = spreadIndices.includes(totalPages - 1);
     const effectiveIdx = reachedEnd ? totalPages - 1 : spreadIndices[0];
-    saveMangaReadingProgress(book.id, effectiveIdx, totalPages);
+    persist(effectiveIdx, 0, reachedEnd);
     onProgressSaved?.();
-  }, [book?.id, loadedBookId, pageIndex, activeSpread, totalPages]);
+  }, [book?.id, loadedBookId, pageIndex, activeSpread, totalPages, isWebtoon, persist, trackStrip]);
 
   // Preload upcoming 2 spreads/pages for instant zero-flicker page turns
   useEffect(() => {
@@ -303,13 +360,14 @@ export default function MangaReader({
           node.scrollIntoView({ behavior: 'smooth', block: 'start' });
           setTimeout(() => {
             programmaticScrollRef.current = false;
+            trackStrip();
           }, 420);
         }
       } else if (stageRef.current) {
         stageRef.current.scrollTo?.({ top: 0, left: 0 });
       }
     },
-    [totalPages, isWebtoon],
+    [totalPages, isWebtoon, trackStrip],
   );
 
   const stepSpread = useCallback(
@@ -491,30 +549,9 @@ export default function MangaReader({
     }
   };
 
-  // Track current visible page while scrolling in Webtoon mode
-  const handleWebtoonScroll = useCallback(() => {
-    if (!isWebtoon || programmaticScrollRef.current || !stageRef.current) return;
-    const container = stageRef.current;
-    const midY = container.getBoundingClientRect().top + container.clientHeight * 0.38;
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < webtoonRefs.current.length; i++) {
-      const el = webtoonRefs.current[i];
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      if (r.top <= midY && r.bottom >= midY) {
-        bestIdx = i;
-        bestDist = 0;
-        break;
-      }
-      const dist = Math.min(Math.abs(r.top - midY), Math.abs(r.bottom - midY));
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    }
-    setPageIndex(prev => (prev === bestIdx ? prev : bestIdx));
-  }, [isWebtoon]);
+  const handleWebtoonScroll = () => {
+    if (isWebtoon && !programmaticScrollRef.current) trackStrip();
+  };
 
   const orderedSpreadPages = useMemo(
     () => (activeSpread ? orderSpreadForDirection(activeSpread.pages, readingMode) : []),
@@ -632,6 +669,18 @@ export default function MangaReader({
       {/* Reader Settings Popover */}
       {settingsOpen && (
         <aside className="manga-settings-popover" aria-label="漫画阅读偏好设置">
+          {syncError && <small role="status">仅保存在本机，未能同步</small>}
+          {pages[pageIndex] && <div className="row wrap">
+            <button type="button" className="manga-hud-btn" aria-pressed={bookmarks.includes(pages[pageIndex].id)}
+              onClick={() => {
+                const id = pages[pageIndex].id;
+                setBookmarks(old => old.includes(id) ? old.filter(p => p !== id) : [...old, id]);
+              }}>
+              <Bookmark size={15} />{bookmarks.includes(pages[pageIndex].id) ? '取消书签' : '添加书签'}
+            </button>
+            {pages.map((p, i) => bookmarks.includes(p.id) && <button type="button" key={p.id}
+              className="manga-hud-btn" onClick={() => { jumpToPage(i); setSettingsOpen(false); }}>{formatPageNumber(i + 1)}</button>)}
+          </div>}
           {!isWebtoon && (
             <div className="manga-setting-row">
               <span>跨页排版</span>

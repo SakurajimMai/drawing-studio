@@ -18,7 +18,16 @@ def build_comic_info_xml(
     summary: str = '',
     page_count: int = 1,
     reading_direction: str = 'rtl',
+    chapter_label: str = '', kind: str = '', reading_mode: str = '',
 ) -> str:
+    number = re.search(r'\d+(?:\.\d+)?', chapter_label)
+    extra = f'  <Number>{number.group()}</Number>\n' if number else ''
+    if chapter_label:
+        extra += f'  <StudioChapter>{xml_escape(chapter_label)}</StudioChapter>\n'
+    if kind:
+        extra += f'  <StudioKind>{xml_escape(kind)}</StudioKind>\n'
+    if reading_mode:
+        extra += f'  <StudioReadingMode>{xml_escape(reading_mode)}</StudioReadingMode>\n'
     manga_tag = 'YesAndRightToLeft' if str(reading_direction or 'rtl').lower() == 'rtl' else 'No'
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -30,6 +39,7 @@ def build_comic_info_xml(
         f'  <Summary>{xml_escape(summary or "")}</Summary>\n'
         f'  <PageCount>{int(page_count)}</PageCount>\n'
         f'  <Manga>{manga_tag}</Manga>\n'
+        f'{extra}'
         '</ComicInfo>\n'
     )
 
@@ -42,6 +52,7 @@ def build_cbz_archive_bytes(
     series: str = '',
     summary: str = '',
     reading_direction: str = 'rtl',
+    chapter_label: str = '', kind: str = '', reading_mode: str = '',
 ) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
@@ -54,6 +65,7 @@ def build_cbz_archive_bytes(
                 summary=summary,
                 page_count=len(paths),
                 reading_direction=reading_direction,
+                chapter_label=chapter_label, kind=kind, reading_mode=reading_mode,
             ).encode('utf-8'),
         )
         for idx, p in enumerate(paths, start=1):

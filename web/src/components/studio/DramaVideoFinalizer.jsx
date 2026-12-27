@@ -25,6 +25,7 @@ export default function DramaVideoFinalizer({
   shotBindings,
   onChangeShotBindings,
   concatVideoIds,
+  timeline, setTimeline,
   onChangeConcatVideoIds,
   trimOverlapFrames,
   onChangeTrimOverlapFrames,
@@ -50,7 +51,7 @@ export default function DramaVideoFinalizer({
         </label>
       </div>
 
-      <div className="grid-two">
+      <div className="grid-two drama-controls">
         <Field label="H3 视频控制路线">
           <select value={h3Route} onChange={e => onChangeH3Route(e.target.value)}>
             <option value="keyframes">路线A · 首帧 / 首尾关键帧闭环（防崩脸漂移推荐）</option>
@@ -85,11 +86,12 @@ export default function DramaVideoFinalizer({
 
       <div className="stack" style={{ gap: '8px' }}>
         {shots.map((shot, idx) => {
-          const bind = shotBindings[idx] || {};
+          const key = shot.shotId;
+          const bind = shotBindings[key] || {};
           const setBind = patch =>
-            onChangeShotBindings(old => ({ ...old, [idx]: { ...(old[idx] || {}), ...patch } }));
+            onChangeShotBindings(old => ({ ...old, [key]: { ...(old[key] || {}), ...patch } }));
           return (
-            <div key={idx} className="studio-shot-card">
+            <div key={key} className="studio-shot-card">
               <div className="row between wrap" style={{ gap: '8px' }}>
                 <strong>{shot.title}（{shot.duration_seconds || 5}s）</strong>
                 <Button
@@ -111,7 +113,7 @@ export default function DramaVideoFinalizer({
                         onChange={e => setBind({ sourceVideoId: e.target.value })}
                       >
                         <option value="">请选择图库已生成的上一镜视频…</option>
-                        {galleryVideos.map(v => (
+                        {mergeSelectedAssets(galleryVideos, [bind.sourceVideoId]).map(v => (
                           <option key={v.id} value={v.id}>
                             {v.width}×{v.height} · {(v.duration || 0).toFixed(1)}s · {(v.params?.prompt || v.id).slice(0, 26)}
                           </option>
@@ -140,7 +142,7 @@ export default function DramaVideoFinalizer({
                         onChange={e => setBind({ firstImageId: e.target.value })}
                       >
                         <option value="">从图库选择首帧图片…</option>
-                        {galleryImages.map(img => (
+                        {mergeSelectedAssets(galleryImages, [bind.firstImageId]).map(img => (
                           <option key={img.id} value={img.id}>
                             {img.project ? `[${img.project}] ` : ''}{img.width}×{img.height} · {(img.params?.prompt || img.id).slice(0, 26)}
                           </option>
@@ -153,7 +155,7 @@ export default function DramaVideoFinalizer({
                         onChange={e => setBind({ lastImageId: e.target.value })}
                       >
                         <option value="">不绑尾帧（纯首帧单向驱动）</option>
-                        {galleryImages.map(img => (
+                        {mergeSelectedAssets(galleryImages, [bind.lastImageId]).map(img => (
                           <option key={img.id} value={img.id}>
                             {img.project ? `[${img.project}] ` : ''}{img.width}×{img.height} · {(img.params?.prompt || img.id).slice(0, 26)}
                           </option>
@@ -199,6 +201,27 @@ export default function DramaVideoFinalizer({
           emptyText="当前筛选下暂无已生成的视频片段，先在上方驱动生成至少 2 段镜头视频即可拼接成片。"
         />
 
+        {concatVideoIds.length > 0 && <div className="project-list">
+          <strong>成片时间轴</strong>
+          {concatVideoIds.map((id, i) => {
+            const clip = timeline[id] || {};
+            const video = mergeSelectedAssets(galleryVideos, [id]).find(v => v.id === id);
+            const update = fields => setTimeline(old => ({ ...old, [id]: { ...old[id], ...fields } }));
+            return <div key={id} className="stack">
+              <div className="row wrap">
+                <strong>第 {i + 1} 段 · {video?.duration?.toFixed(1) || '?'} 秒</strong>
+                <input maxLength={80} aria-label={'第' + (i+1) + '段字幕'} placeholder="本段字幕" value={clip.subtitle || ''} onChange={e => update({ subtitle: e.target.value })} />
+              </div>
+              <div className="grid-two drama-controls">
+                <div className="grid-two">
+                  <Field label="开始秒数"><input type="number" step=".1" min="0" value={clip.start ?? 0} onChange={e => update({ start: e.target.value })} /></Field>
+                  <Field label="结束秒数"><input type="number" step=".1" min="0" placeholder="片尾" value={clip.end ?? ''} onChange={e => update({ end: e.target.value })} /></Field>
+                </div>
+                <Field label={`原声音量 ${clip.volume ?? 100}%`}><input type="range" min="0" max="200" value={clip.volume ?? 100} onChange={e => update({ volume: Number(e.target.value) })} /></Field>
+              </div>
+            </div>;
+          })}
+        </div>}
         <div className="row end">
           <Button primary disabled={!!busyMsg || concatVideoIds.length < 2} onClick={onConcatDramaVideos}>
             <Check size={15} />

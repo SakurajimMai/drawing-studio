@@ -294,7 +294,7 @@ export function IntegrationsTokenBar({ setNotice, onConfigChange, compact = fals
   );
 }
 
-export default function CivitaiPanel({
+export default function CivitaiPanel({ jobs = [], models = [],
   mode = 'auto',
   alsoCacheGpu = true,
   civitaiTokenOverride = '',
@@ -319,7 +319,18 @@ export default function CivitaiPanel({
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [selectedVersions, setSelectedVersions] = useState({});
-  const [pulledVersionIds, setPulledVersionIds] = useState(() => new Set());
+  const [pendingJobs, setPendingJobs] = useState({});
+  const pullStatus = ver => {
+    const id = String(ver?.version_id || '');
+    const pending = pendingJobs[id];
+    const job = jobs.filter(j => String(j.civitai_version_id) === id || j.id === pending?.id)
+      .sort((a, b) => b.updated_at - a.updated_at)[0] || pending;
+    const installed = models.some(m => String(m.civitai_version_id) === id && m.drive_file_id);
+    const failed = ['error', 'cancelled'].includes(job?.status);
+    const running = job && !failed && job.status !== 'completed';
+    return { installed: Boolean(installed || ver?.already_in_drive || (job?.status === 'completed' && job.drive_file_id)),
+      running, label: running ? '正在拉取' : failed ? '重新拉取' : '' };
+  };
 
   // Resolve state
   const [resolveInput, setResolveInput] = useState(initialInput || '');
@@ -422,13 +433,7 @@ export default function CivitaiPanel({
         ...payload,
       };
       const res = await post('/api/civitai/pull', fullPayload);
-      if (versionId != null) {
-        setPulledVersionIds(prev => {
-          const next = new Set(prev);
-          next.add(String(versionId));
-          return next;
-        });
-      }
+      if (res.job && versionId != null) setPendingJobs(prev => ({ ...prev, [versionId]: res.job }));
       const msg = `已加入 Civitai 拉取队列：${label}`;
       await onPulled?.(msg, res);
     } catch (err) {
@@ -565,7 +570,10 @@ export default function CivitaiPanel({
                   const versions = Array.isArray(item.versions) ? item.versions : [];
                   const chosenVerId = selectedVersions[item.model_id] ?? versions[0]?.version_id;
                   const ver = versions.find(v => String(v.version_id) === String(chosenVerId)) || versions[0] || {};
-                  const inDrive = Boolean(ver.already_in_drive || pulledVersionIds.has(String(ver.version_id)));
+                  const pull = pullStatus(ver);
+                  const inDrive = pull.installed;
+                  const hasUpdate = versions[0]?.version_id === ver.version_id && !inDrive &&
+                    versions.slice(1).some(v => pullStatus(v).installed);
                   const triggers = words(ver.trained_words);
                   const modelUrl = getCivitaiModelUrl({ model_id: item.model_id, version_id: ver.version_id });
                   const pullKey = `search:${item.model_id}:${ver.version_id}`;
@@ -582,6 +590,7 @@ export default function CivitaiPanel({
                         />
                         <div className="civitai-cover-badges">
                           <span className="civitai-badge-dark">{item.type || 'LORA'}</span>
+                          {hasUpdate && <span className="pill tone-info">有新版本</span>}
                           {item.nsfw && <span className="pill tone-warn">NSFW</span>}
                           {inDrive && (
                             <span className="civitai-badge-drive">
@@ -665,7 +674,7 @@ export default function CivitaiPanel({
                           <Button
                             primary={!inDrive}
                             className="civitai-pull-btn"
-                            disabled={Boolean(pullingKey) || !ver.version_id}
+                            disabled={Boolean(pullingKey) || !ver.version_id || pull.running}
                             onClick={() =>
                               handlePull({
                                 key: pullKey,
@@ -684,7 +693,7 @@ export default function CivitaiPanel({
                             }
                           >
                             <Download size={14} aria-hidden="true" />
-                            {isPulling ? '入队拉取中…' : inDrive ? '重新拉取到 Drive' : '一键拉取到 Drive'}
+                            {isPulling ? '入队拉取中…' : pull.label || (inDrive ? '重新拉取到 Drive' : '一键拉取到 Drive')}
                           </Button>
                         </div>
                       </div>
@@ -785,7 +794,7 @@ export default function CivitaiPanel({
                     <strong className="civitai-resolve-title">{resolvedModel.name}</strong>
                     <div className="row wrap" style={{ gap: '5px' }}>
                       <span className="pill tone-muted">{resolvedModel.type || 'LORA'}</span>
-                      {(currentResolvedVersion.already_in_drive || pulledVersionIds.has(String(currentResolvedVersion.version_id))) && (
+                      {pullStatus(currentResolvedVersion).installed && (
                         <span className="pill tone-ok">
                           <Check size={11} />
                           已在 Drive
@@ -895,7 +904,7 @@ export default function CivitaiPanel({
                 </a>
                 <Button
                   primary
-                  disabled={Boolean(pullingKey)}
+                  disabled={Boolean(pullingKey) || pullStatus(currentResolvedVersion).running}
                   onClick={() =>
                     handlePull({
                       key: `resolve:${currentResolvedVersion.version_id}`,
@@ -914,7 +923,7 @@ export default function CivitaiPanel({
                   }
                 >
                   <Download size={15} />
-                  {pullingKey === `resolve:${currentResolvedVersion.version_id}` ? '正在加入拉取队列…' : '一键拉取到 Drive'}
+                  {pullingKey === `resolve:${currentResolvedVersion.version_id}` ? '正在加入拉取队列…' : pullStatus(currentResolvedVersion).label || '一键拉取到 Drive'}
                 </Button>
               </div>
             </div>

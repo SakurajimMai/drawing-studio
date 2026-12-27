@@ -394,6 +394,7 @@ export function saveMangaReadingProgress(
   pageIndex,
   totalPages,
   storage = typeof localStorage !== 'undefined' ? localStorage : null,
+  extra = {},
 ) {
   const id = String(bookId || '').trim();
   const total = Math.max(1, Number(totalPages) || 1);
@@ -404,6 +405,7 @@ export function saveMangaReadingProgress(
     totalPages: total,
     completed: clamped >= total - 1,
     updatedAt: Date.now(),
+    ...extra,
   };
   const entries = Object.entries(map)
     .filter(([k, v]) => k && v && typeof v === 'object')
@@ -416,6 +418,20 @@ export function saveMangaReadingProgress(
     } catch {}
   }
   return trimmed[id];
+}
+
+export function currentProgress(book, local) {
+  const remote = book?.progress;
+  const saved = remote && (!local || remote.updatedAt > local.updatedAt) ? remote : local;
+  if (!saved) return null;
+  const ids = book.page_ids || book.pages?.map(p => p.id) || [];
+  const index = ids.indexOf(saved.pageId);
+  return {
+    ...saved,
+    pageIndex: index < 0 ? saved.pageIndex : index,
+    completed: saved.completed && saved.totalPages === ids.length && (index < 0 || index === ids.length - 1),
+    bookmarks: (saved.bookmarks || []).filter(id => ids.includes(id)),
+  };
 }
 
 export function formatReadingProgressLabel(progress, totalPages) {

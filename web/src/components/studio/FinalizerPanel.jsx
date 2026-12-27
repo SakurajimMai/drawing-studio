@@ -1,4 +1,5 @@
 import React from 'react';
+import PageLayoutEditor from './PageLayoutEditor';
 import { BookOpen, Download, Images, Sparkles } from 'lucide-react';
 import { Button, Field } from '../../ui';
 import { BUBBLE_STYLES, TONE_MODES } from '../../creativeStudio';
@@ -73,44 +74,14 @@ export default function FinalizerPanel(props) {
           </label>
           <Button className="mini-btn" onClick={onAutoFillPanels}>
             <Images size={13} />
-            一键填入最新图库图片与台词
+            按镜号匹配出图
           </Button>
         </div>
       </div>
 
       <div className="studio-composer-grid">
         <div className="stack" style={{ gap: '8px' }}>
-          <div
-            className="studio-layout-minimap"
-            aria-label="漫画版式缩略示意图"
-            style={{
-              aspectRatio: `${activeTemplate?.canvas_width || 1200} / ${activeTemplate?.canvas_height || 1700}`,
-              maxHeight: '360px',
-              margin: '0 auto',
-            }}
-          >
-            {(activeTemplate?.panels || []).map((pan, idx) => {
-              const [rx1, ry1, rx2, ry2] = pan.box;
-              const chosenImg =
-                galleryImages.find(g => g.id === panelSlots[idx]?.imageId) ||
-                assetCacheRef.current.get(panelSlots[idx]?.imageId);
-              return (
-                <div
-                  key={idx}
-                  className="studio-minimap-cell"
-                  style={{
-                    left: `${rx1 * 100}%`,
-                    top: `${ry1 * 100}%`,
-                    width: `${(rx2 - rx1) * 100}%`,
-                    height: `${(ry2 - ry1) * 100}%`,
-                  }}
-                >
-                  {chosenImg && <img src={chosenImg.thumbnail_url || chosenImg.preview_url} alt={pan.label} />}
-                  <span>#{idx + 1}</span>
-                </div>
-              );
-            })}
-          </div>
+          <PageLayoutEditor {...props} />
           <small className="muted" style={{ textAlign: 'center', display: 'block' }}>
             {activeTemplate?.name}（{readingOrder === 'rtl' ? '日漫右起 ←' : '左起 →'}）
           </small>
@@ -119,7 +90,10 @@ export default function FinalizerPanel(props) {
         <div className="stack" style={{ gap: '10px' }}>
           <div className="grid-two">
             <Field label="漫画 / 条漫拼版模板">
-              <select value={templateId} onChange={e => onChangeTemplateId(e.target.value)}>
+              <select value={templateId} onChange={e => {
+                onChangePanelSlots(old => old.map(s => ({ ...s, box: undefined, layer: 0 })));
+                onChangeTemplateId(e.target.value);
+              }}>
                 {pageTemplates.map(tpl => (
                   <option key={tpl.id} value={tpl.id}>{tpl.name}</option>
                 ))}
@@ -176,7 +150,7 @@ export default function FinalizerPanel(props) {
                       style={{ flex: '1 1 200px', padding: '5px 8px', borderRadius: '7px', border: '1px solid var(--line)', background: 'var(--subtle)' }}
                     >
                       <option value="">选择图库已生成图片…</option>
-                      {galleryImages.map(img => (
+                      {mergeSelectedAssets(galleryImages, [slot.imageId]).map(img => (
                         <option key={img.id} value={img.id}>
                           {img.project ? `[${img.project}] ` : ''}{img.width}×{img.height} · {(img.params?.prompt || img.filename || img.id).slice(0, 26)}
                         </option>
@@ -278,7 +252,7 @@ export default function FinalizerPanel(props) {
         </div>
 
         <OrderedAssetChecklist
-          items={mergeSelectedAssets(galleryImages.slice(0, 24), bookletIds)}
+          items={mergeSelectedAssets(galleryImages, bookletIds)}
           selectedIds={bookletIds}
           onChangeIds={onChangeBookletIds}
           unitWord="页"

@@ -192,9 +192,11 @@ async def gallery_batch(request: Request):
             except KeyError:
                 continue
         return {'ok': True, 'project': target_project}
+    if action == 'delete' and body.get('confirm_manga') is not True:
+        _guard_book_pages(ids)
     for image_id in ids:
         if action == 'delete':
-            await delete_image(image_id)
+            await delete_image(image_id, confirm_manga=True)
         elif action in {'tag', 'favorite'}:
             row = m.db.get('gallery', image_id)
             if row:
@@ -224,7 +226,7 @@ async def concat_gallery_videos(request: Request):
     tmp_dir.mkdir(exist_ok=True)
     tmp_out = tmp_dir / f'concat-{uuid.uuid4().hex}.mp4'
     try:
-        await asyncio.to_thread(m.gallery.concat_videos, paths, tmp_out, trim, crf)
+        await asyncio.to_thread(m.gallery.concat_videos, paths, tmp_out, trim, crf, clips=body.get('clips'))
         content = await asyncio.to_thread(tmp_out.read_bytes)
     finally:
         tmp_out.unlink(missing_ok=True)
@@ -239,6 +241,7 @@ async def concat_gallery_videos(request: Request):
         'workflow_id': 'h3-concat',
         'prompt': body.get('title') or f'拼接视频（{len(rows)} 段 · 裁剪重叠 {trim} 帧）',
         'concat_source_ids': ids,
+        'clips': body.get('clips'),
         'trim_overlap_frames': trim,
         'video_crf': crf,
         'model': first_params.get('model'),
@@ -252,6 +255,7 @@ async def concat_gallery_videos(request: Request):
         metadata,
         parent_id=ids[0],
         project=project_name,
+        tags=['短剧成片'] if body.get('clips') else [],
     )
 
 
@@ -341,8 +345,21 @@ async def retry_archive(image_id: str):
     return await get_main().gallery.retry_archive(_require_gallery_row(image_id))
 
 
+def _guard_book_pages(ids):
+    selected = set(ids)
+    affected = []
+    for book in get_main().db.list('manga_books'):
+        slots = [f'P{n:02}' for n, pid in enumerate(book.get('page_ids') or [], 1) if pid in selected]
+        if slots:
+            affected.append(f"《{book['title']}》{'、'.join(slots)}")
+    if affected:
+        raise HTTPException(409, '删除会造成以下刊物缺页：\n' + '\n'.join(affected))
+
+
 @router.delete('/api/gallery/{image_id}')
-async def delete_image(image_id: str):
+async def delete_image(image_id: str, confirm_manga: bool = False):
+    if not confirm_manga:
+        _guard_book_pages([image_id])
     m = get_main()
     row = _require_gallery_row(image_id)
     if row.get('drive_file_id') and m.drive:

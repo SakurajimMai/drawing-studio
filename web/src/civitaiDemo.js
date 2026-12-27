@@ -508,6 +508,9 @@ export async function civitaiDemoApi(rawPath, options = {}, demoState = null) {
     const sizeBytes = ver?.size_bytes || 240_000_000;
     const job = {
       id: jobId,
+      civitai_version_id: ver?.version_id,
+      drive_file_id: 'demo-drive-' + jobId,
+      updated_at: Date.now() / 1000,
       name: resolvedModel.name,
       filename,
       kind,
@@ -531,6 +534,7 @@ export async function civitaiDemoApi(rawPath, options = {}, demoState = null) {
           (m.filename && m.filename.toLowerCase() === filename.toLowerCase()),
       );
       const modelRecord = {
+        drive_file_id: job.drive_file_id,
         id: existingIdx >= 0 ? demoState.models[existingIdx].id : `civitai-${resolvedModel.model_id}-${ver?.version_id || pullSeq}`,
         name: resolvedModel.name,
         filename,

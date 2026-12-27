@@ -177,9 +177,13 @@ test('isMangaGalleryItem & demoApi cleanly separate Artwork Gallery from Manga B
   assert.equal(renamedVol1.project, '星屑残响新刊夹');
 
   // Deleting all underlying pages of ch2 leaves page_ids=[] (no dead IDs) and metadata PATCH succeeds
-  await demoApi('/api/gallery/batch', {
+  await assert.rejects(demoApi('/api/gallery/batch', {
     method: 'POST',
     body: JSON.stringify({ ids: ['demo-gal-2'], action: 'delete' }),
+  }), /Vol.2.*P01/);
+  await demoApi('/api/gallery/batch', {
+    method: 'POST',
+    body: JSON.stringify({ ids: ['demo-gal-2'], action: 'delete', confirm_manga: true }),
   });
   const emptyCh2 = await demoApi(`/api/manga/${ch2.id}`);
   assert.equal(emptyCh2.page_count, 0);
@@ -190,6 +194,7 @@ test('isMangaGalleryItem & demoApi cleanly separate Artwork Gallery from Manga B
     body: JSON.stringify({ favorite: true }),
   });
   assert.equal(patchedEmpty.favorite, true);
+  assert.deepEqual(patchedEmpty.missing_slots, [1]);
   resetDemoState('/');
 });
 

@@ -22,7 +22,8 @@ _SLIM_PARAM_KEYS = (
     'denoise', 'n', 'batch_size', 'keyframe_frames', 'continue_frames',
     'region_left_prompt', 'region_right_prompt', 'region_split', 'regions',
     'template_id', 'tone_mode', 'reading_order',
-    'page', 'page_number', 'title', 'chapter', 'series', 'source_filename',
+    'page', 'page_number', 'title', 'chapter', 'chapter_label', 'series', 'source_filename',
+    'studio_shot_id', 'studio_frame',
 )
 
 _CARD_KEYS = (

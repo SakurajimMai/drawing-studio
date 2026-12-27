@@ -21,6 +21,8 @@ from PIL import Image
 from backend import main
 from backend.auth import Auth
 from backend.civitai import (
+    _build_installed_index,
+    _match_installed_version,
     get_effective_tokens,
     get_integrations_status,
     map_civitai_base_model,
@@ -293,6 +295,14 @@ class TokenPersistenceAndMaskingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CivitaiParserAndMapperTests(unittest.TestCase):
+    def test_reused_filename_does_not_mark_update_installed(self):
+        row = dict(id='old', filename='style.safetensors', civitai_version_id=7, sha256='a' * 64)
+        installed = _build_installed_index([row])
+        for version_id, sha in [(8, ''), (7, 'b' * 64)]:
+            self.assertIsNone(_match_installed_version(installed, version_id=version_id,
+                                                       sha256=sha, filename=row['filename']))
+        self.assertIs(_match_installed_version(installed, version_id=7, sha256='a' * 64, filename=''), row)
+
     def test_universal_input_parser_all_formats(self):
         p1 = parse_civitai_input('https://civitai.com/models/2543841')
         self.assertEqual((p1['model_id'], p1['version_id']), (2543841, None))

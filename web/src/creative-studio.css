@@ -372,3 +372,41 @@
     font-size: 16px;
   }
 }
+.editable-page .studio-minimap-cell { touch-action: none; user-select: none; cursor: move; }
+.editable-page .studio-minimap-cell.focused { border: 2px solid var(--accent); }
+.editable-page .studio-minimap-cell img { pointer-events: none; opacity: 1; }
+.editable-page [data-tool="bubble"] {
+  position: absolute; z-index: 2; max-width: 76%;
+  background: white; color: #111; border: 1px solid #111; padding: 4px 8px;
+  border-radius: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.editable-page [data-tool="size"] {
+  display: grid; place-items: center; position: absolute; bottom: 0; right: 0;
+  background: var(--surface); border-radius: 4px 0 0; width: 26px; height: 26px; cursor: nwse-resize;
+}
+.project-center { border-block: 1px solid var(--line); padding-block: 10px; min-width: 0; }
+.project-center .row { gap: 8px; min-width: 0; }
+.project-center input, .project-center select { flex: 1 1 150px; max-width: 100%; min-width: 0; }
+.project-center .chapter-name { flex: 1 1 96px; max-width: 180px; }
+.project-list { max-height: 42dvh; overflow: auto; padding-top: 8px; }
+.project-list > div { padding-block: 8px; }
+.project-list > div + div { border-top: 1px solid var(--line); }
+.project-list img { width: 44px; height: 56px; object-fit: cover; border-radius: 5px; }
+.project-label { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.project-label small { display: block; color: var(--muted); }
+.pipeline-short { display: none; }
+.studio-blueprint-bar summary { cursor: pointer; }
+.studio-char-identity select { width: auto; max-width: 44%; }
+.studio-char-identity input { min-width: 0; }
+@media(max-width: 700px) {
+  .creative-studio-shell .drama-controls { grid-template-columns: minmax(0, 1fr); }
+  .studio-char-identity select { max-width: 42%; }
+  .studio-pipeline-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+  .studio-pipeline-tab { align-items: center; justify-content: center; padding-inline: 3px; }
+  .studio-pipeline-tab small, .pipeline-long, .studio-step-btn small { display: none; }
+  .pipeline-short { display: inline; }
+  .studio-stepper { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .studio-step-btn { justify-content: center; }
+  .studio-step-btn strong { font-size: 12px; }
+  .project-center .row { gap: 5px; }
+}

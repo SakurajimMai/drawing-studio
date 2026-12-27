@@ -621,7 +621,7 @@ export default function Models({
       </Fold>
 
       {downloadModalOpts && (
-        <ModelDownloadModal
+        <ModelDownloadModal jobs={modelDownloads} models={models}
           initialOpts={downloadModalOpts}
           workflows={workflows}
           setNotice={setNotice}
@@ -659,7 +659,7 @@ export default function Models({
   );
 }
 
-function ModelDownloadModal({ initialOpts, workflows, setNotice, onClose, onStarted }) {
+function ModelDownloadModal({ jobs, models, initialOpts, workflows, setNotice, onClose, onStarted }) {
   const [tab, setTab] = useState(initialOpts?.tab || 'catalog');
   const [catFilter, setCatFilter] = useState(initialOpts?.category || 'all');
   const [search, setSearch] = useState(initialOpts?.search || '');
@@ -757,7 +757,7 @@ function ModelDownloadModal({ initialOpts, workflows, setNotice, onClose, onStar
         </div>
 
         {tab === 'civitai' && (
-          <CivitaiPanel
+          <CivitaiPanel jobs={jobs} models={models}
             mode={mode}
             alsoCacheGpu={alsoCacheGpu}
             civitaiTokenOverride={civitaiToken}

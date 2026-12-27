@@ -258,6 +258,8 @@ test('civitaiDemo handles token persistence, search, resolve, pull into demo sta
     demoState,
   );
   assert.equal(pulled.ok, true);
+  assert.equal(pulled.job.civitai_version_id, 3430983);
+  assert.ok(pulled.job.drive_file_id);
   assert.equal(demoState.modelDownloads.length, 1);
   assert.equal(demoState.models.length, 1);
   assert.equal(demoState.models[0].civitai_version_id, 3430983);

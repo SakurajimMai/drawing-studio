@@ -6,6 +6,7 @@ Decomposed into focused submodules under `backend.studio_engine` (`blueprints`, 
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 import re
 from urllib.parse import quote
@@ -33,6 +34,41 @@ def create_creative_studio_router(
     *, get_db, get_gallery, get_workflows, get_llm_runtime, get_data_dir,
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.get('/api/studio/versions')
+    async def studio_versions():
+        return [{k: row[k] for k in ('id', 'project', 'chapter', 'pipeline', 'created_at')}
+                for row in get_db().list('studio_versions')]
+
+    @router.get('/api/studio/versions/{version_id}')
+    async def load_version(version_id: str):
+        row = get_db().get('studio_versions', version_id)
+        if not row:
+            raise HTTPException(404, '版本不存在')
+        return row
+
+    @router.post('/api/studio/versions', status_code=201)
+    async def save_version(request: Request):
+        draft = await read_json_dict(request)
+        if len(json.dumps(draft, ensure_ascii=False).encode()) > 2 * 1024 * 1024:
+            raise HTTPException(413, '项目版本超过 2 MB')
+        project = normalize_project_name(draft.get('project'))
+        pipeline = str(draft.get('pipelineId', '')).strip()
+        if not project or not pipeline or not isinstance(draft.get('script'), str):
+            raise HTTPException(400, '请填写项目名并选择创作类型')
+        for field in ('shots', 'characters', 'panelSlots'):
+            items = draft.get(field)
+            if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+                raise HTTPException(400, '角色、分镜或拼版数据无效')
+        return get_db().save('studio_versions', {
+            'project': project, 'chapter': str(draft.get('chapter', ''))[:40],
+            'pipeline': pipeline, 'draft': draft,
+        })
+
+    @router.delete('/api/studio/versions/{version_id}')
+    async def remove_version(version_id: str):
+        get_db().delete('studio_versions', version_id)
+        return {'ok': True}
 
     @router.get('/api/studio/blueprints')
     async def studio_blueprints():
@@ -124,6 +160,7 @@ def create_creative_studio_router(
 
         meta_params = {
             'mode': 'studio_compose',
+            'chapter': str(body.get('chapter') or '')[:40],
             'workflow_id': f'compose-{template["id"]}',
             'prompt': f'漫画拼版合成（{template["name"]} · {tone_mode}）',
             'template_id': template['id'],
@@ -205,6 +242,8 @@ def create_creative_studio_router(
 
             cbz_bytes = await asyncio.to_thread(
                 build_cbz_archive_bytes, paths, title=title,
+                chapter_label=str(body.get('chapter_label') or '')[:40],
+                kind=str(body.get('kind') or 'comic')[:20],
                 author=str(body.get('author') or '').strip()[:80],
                 series=str(body.get('series') or '').strip()[:80],
                 summary=str(body.get('summary') or '').strip()[:600],

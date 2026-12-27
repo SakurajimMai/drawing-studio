@@ -1,5 +1,8 @@
-import React from 'react';
-import { Modal, ErrorBox } from '../ui';
+import React, { useState } from 'react';
+import { recentProject, makeId } from './studio/projectDrafts';
+import ProjectCenter from './studio/ProjectCenter';
+import { ChevronLeft, ChevronRight, RotateCw } from 'lucide-react';
+import { Modal, ErrorBox, Button, IconButton } from '../ui';
 import StudioOrderedAssetChecklist from './studio/OrderedAssetChecklist';
 import useCreativeStudioState from './studio/useCreativeStudioState';
 import CharacterBiblePanel from './studio/CharacterBiblePanel';
@@ -20,7 +23,14 @@ export function OrderedAssetChecklist(props) {
  *   3. ShotProductionPanel      (Batch/single shot queue, ConditioningSetArea & MOSS compile)
  *   4. FinalizerPanel           (Manga halftone compositor, CBZ booklet & H3 video concat)
  */
-export default function CreativeStudioModal({
+export default function CreativeStudioModal(props) {
+  const [entry, setEntry] = useState(() => recentProject(props.initialPipeline || 'comic') || { pipelineId: props.initialPipeline });
+  const open = draft => setEntry({ ...draft, draftId: draft.draftId || makeId() });
+  return <Workspace key={entry.draftId || 'initial'} {...props} seed={entry} open={open} initialPipeline={entry.pipelineId} />;
+}
+
+function Workspace({
+  seed, open,
   initialPipeline = 'comic',
   baseParams = {},
   models = [],
@@ -37,6 +47,7 @@ export default function CreativeStudioModal({
   onClose,
 }) {
   const studio = useCreativeStudioState({
+    seed,
     initialPipeline,
     baseParams,
     models,
@@ -56,7 +67,7 @@ export default function CreativeStudioModal({
     <Modal
       wide
       className="creative-studio-modal"
-      title="创作工坊 · 漫画 / 同人志 / AI 短剧工业化流水线"
+      title="创作工坊"
       onClose={onClose}
     >
       <div className="creative-studio-shell">
@@ -66,12 +77,15 @@ export default function CreativeStudioModal({
           activePipeline={activePipeline}
           project={studio.project}
           onChangeProject={studio.setProject}
-          onSwitchPipeline={studio.switchPipeline}
+          onSwitchPipeline={id => {
+            if (id !== studio.pipelineId && !busyMsg) open(recentProject(id) || { pipelineId: id });
+          }}
           allWorkflows={studio.allWorkflows}
           onSelectWorkflow={onSelectWorkflow}
           onClose={onClose}
         />
 
+        <ProjectCenter studio={studio} open={open} galleryProjects={galleryProjects} />
         <div className="studio-stepper" role="tablist" aria-label="流水线车间步骤">
           {(activePipeline?.stages || []).map(st => (
             <button
@@ -89,6 +103,18 @@ export default function CreativeStudioModal({
         </div>
 
         <ErrorBox error={error} />
+        {studio.engineNote && <small role="status" className="muted">{studio.engineNote}</small>}
+        {stage === 'generate' && Object.keys(studio.submitted).length > 0 && <div className="row wrap">
+          <Button disabled={!!busyMsg} onClick={() => studio.submitBatchShots('first', true)}><RotateCw size={14} />补交未提交和失败镜头</Button>
+          {isVideoMode && <Button disabled={!!busyMsg} onClick={() => studio.submitBatchShots('last', true)}>补交尾帧</Button>}
+        </div>}
+        {(stage === 'compose' || stage === 'video') && <div className="row wrap" style={{gap: 8}}>
+          <input style={{ flex: '1 1 100px', minWidth: 0 }} type="search" aria-label="搜索素材" placeholder="搜索素材"
+            value={studio.assetQuery} onChange={e => studio.setAssetQuery(e.target.value)} />
+          <IconButton label="上一页素材" icon={ChevronLeft} disabled={studio.assetPage === 1} onClick={() => studio.setAssetPage(n => n-1)} />
+          <span className="small">第 {studio.assetPage} 页</span>
+          <IconButton label="下一页素材" icon={ChevronRight} disabled={!studio.moreAssets} onClick={() => studio.setAssetPage(n => n+1)} />
+        </div>}
         {busyMsg && (
           <div className="autogen-banner row between" role="status">
             <span className="small">
@@ -204,6 +230,8 @@ export default function CreativeStudioModal({
             bookletAuthor={studio.bookletAuthor}
             onChangeBookletAuthor={studio.setBookletAuthor}
             onAutoFillPanels={studio.autoFillComposerPanels}
+            shots={studio.shots}
+            onRedraw={studio.submitSingleShot}
             onComposePage={studio.handleComposePage}
             onExportBooklet={studio.handleExportBooklet}
             onPublishMangaBook={studio.handlePublishMangaBook}
@@ -237,6 +265,8 @@ export default function CreativeStudioModal({
             shotBindings={studio.shotBindings}
             onChangeShotBindings={studio.setShotBindings}
             concatVideoIds={studio.concatVideoIds}
+            timeline={studio.timeline}
+            setTimeline={studio.setTimeline}
             onChangeConcatVideoIds={studio.setConcatVideoIds}
             trimOverlapFrames={studio.trimOverlapFrames}
             onChangeTrimOverlapFrames={studio.setTrimOverlapFrames}

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import io
-import math
+from collections import Counter
 from pathlib import Path
 import re
 import uuid
@@ -351,124 +351,126 @@ def undismiss_auto_manga_project(db, project_name: str) -> None:
         db.save('settings', {'id': MANGA_SYNC_META_ID, 'dismissed_projects': sorted(dismissed)})
 
 
-def sync_completed_paged_projects(*, db) -> bool:
-    """Automatically materialize or refresh completed multi-page manga/doujinshi projects on the bookshelf.
+def _chapter(row):
+    params = row.get('params') or {}
+    chapter = str(params.get('chapter') or params.get('chapter_label') or '').strip()
+    if not chapter:
+        header = str(params.get('title') or params.get('prompt') or '').strip().split('\n')[0][:120]
+        match = _CHAPTER_PROJECT_RE.search(header)
+        chapter = match.group(1) if match else ''
+    return chapter[:40]
 
-    Only triggers on project folders where >=2 image pages and >=75% of images carry explicit page
-    numbering (`params.page` / `params.page_number` or comic/doujinshi `第N页` page headers), leaving
-    loose work-in-progress illustration/panel folders in `suggested_projects` until manually published.
-    """
+
+def _group_key(project, chapter):
+    return f'{project}\x1f{chapter}' if chapter else project
+
+
+def _grouped(rows):
+    groups = {}
+    for row in rows:
+        project = resolve_record_project(row)
+        if project:
+            groups.setdefault((project, _chapter(row)), []).append(row)
+    return groups
+
+
+def page_issues(rows):
+    counts = Counter(n for r in rows if (n := extract_manga_page_number(r)) is not None)
+    issues = []
+    if len(rows) > MAX_MANGA_PAGES:
+        issues.append(f'超过 {MAX_MANGA_PAGES} 页，请分册')
+    if counts:
+        missing = [i for i in range(1, max(counts)) if i not in counts]
+        repeated = sorted(n for n, count in counts.items() if count > 1)
+        for label, nums in [('缺页', missing), ('重号', repeated)]:
+            if nums:
+                issues.append(label + ' ' + '、'.join(f'P{i:02}' for i in nums[:8]) + ('…' if len(nums) > 8 else ''))
+        if sum(counts.values()) < len(rows):
+            issues.append('含未编号图片')
+    return issues
+
+
+def _numbered_pages(rows):
+    numbered = [r for r in rows if has_explicit_page_param(r.get('params')) is not None
+                or (is_intrinsic_manga_item(r) and extract_manga_page_number(r))]
+    if len(numbered) < 2 or len(numbered) * 4 < len(rows) * 3 or page_issues(numbered):
+        return []
+    return sorted(numbered, key=manga_page_sort_key)
+
+
+def sync_completed_paged_projects(*, db) -> bool:
+    """Append unambiguous numbered pages. Never silently replace an existing edition."""
     if db is None:
         return False
-    rows = _read_gallery_image_summaries(db)
-    if not rows:
-        return False
-
-    by_project: dict[str, list[dict]] = {}
-    for row in rows:
-        proj = resolve_record_project(row)
-        if proj:
-            by_project.setdefault(proj, []).append(row)
-    if not by_project:
-        return False
-
-    existing_books = db.list('manga_books')
-    books_by_project: dict[str, list[dict]] = {}
-    for book in existing_books:
-        bproj = str(book.get('project') or book.get('auto_project') or '').strip()
-        if bproj:
-            books_by_project.setdefault(bproj, []).append(book)
-
+    groups = _grouped(_read_gallery_image_summaries(db))
+    existing = db.list('manga_books')
     dismissed = _get_dismissed_auto_projects(db)
     changed = False
-
-    sorted_projects = sorted(
-        by_project.items(),
-        key=lambda kv: max((str(r.get('created_at') or '') for r in kv[1]), default=''),
-    )
-    for proj_name, proj_rows in sorted_projects:
-        if len(proj_rows) < 2 or proj_name in dismissed:
+    for (project, chapter), rows in groups.items():
+        key = _group_key(project, chapter)
+        if key in dismissed or project in dismissed:
             continue
-
-        explicitly_paged = [
-            r for r in proj_rows
-            if has_explicit_page_param(r.get('params')) is not None
-            or _MANGA_HEADER_PAGE_RE.search(
-                f"{(r.get('params') or {}).get('title') or ''} {((str((r.get('params') or {}).get('prompt') or '').splitlines()) or [''])[0]}"
-            )
-        ]
-        if len(explicitly_paged) < max(2, math.ceil(len(proj_rows) * 0.75)):
+        ordered = _numbered_pages(rows)
+        if not ordered:
             continue
-
-        ordered = sorted(proj_rows, key=manga_page_sort_key)
-        ordered_ids = [r['id'] for r in ordered[:MAX_MANGA_PAGES]]
-        if not ordered_ids:
-            continue
-
-        proj_books = books_by_project.get(proj_name) or []
-        if proj_books:
-            auto_book = next((b for b in proj_books if b.get('auto_managed') is True), None)
-            if auto_book and auto_book.get('page_ids') != ordered_ids:
-                prev_cover = str(auto_book.get('cover_id') or '')
-                next_cover = prev_cover if (prev_cover in ordered_ids and prev_cover != (auto_book.get('page_ids') or [''])[0]) else ordered_ids[0]
-                db.save('manga_books', {
-                    **auto_book,
-                    'page_ids': ordered_ids,
-                    'cover_id': next_cover,
-                    'project_latest_at': max((str(r.get('created_at') or '') for r in ordered), default=''),
-                })
+        ids = [row['id'] for row in ordered]
+        project_books = [b for b in existing if b.get('project') == project]
+        match = next((b for b in project_books if b.get('auto_managed') and
+                      (b.get('auto_chapter') == chapter or
+                       ('auto_chapter' not in b and set(b['page_ids']).intersection(ids)))), None)
+        latest = max(str(r.get('created_at') or '') for r in ordered)
+        if match:
+            old = match['page_ids']
+            if ids[:len(old)] != old:
+                continue
+            if old != ids or 'auto_chapter' not in match:
+                db.save('manga_books', {'id': match['id'], 'page_ids': ids,
+                                        'auto_chapter': chapter, 'project_latest_at': latest})
                 changed = True
             continue
-
-        kind = infer_manga_kind(proj_name, ordered)
-        first_order = str((ordered[0].get('params') or {}).get('reading_order') or '').strip().lower()
-        reading_mode = first_order if first_order in READING_MODES else default_reading_mode_for_kind(kind)
-        series, chapter_label = infer_series_and_chapter(proj_name, ordered)
-        latest_ts = max((str(r.get('created_at') or '') for r in ordered), default='')
-
-        record = {
-            'id': f'manga-auto-{uuid.uuid5(uuid.NAMESPACE_URL, proj_name).hex[:16]}',
-            'title': proj_name[:100],
-            'kind': kind,
-            'author': '',
-            'series': series,
-            'chapter_label': chapter_label,
-            'summary': '',
-            'project': proj_name,
-            'auto_project': proj_name,
-            'auto_managed': True,
-            'reading_mode': reading_mode,
-            'double_page': False,
-            'hide_pages_in_gallery': True,
-            'favorite': False,
-            'tags': ['自动成册'],
-            'cover_id': ordered_ids[0],
-            'page_ids': ordered_ids,
-            'project_latest_at': latest_ts,
-            **({'created_at': latest_ts} if latest_ts else {}),
-        }
-        db.save('manga_books', record)
+        if any(set(b.get('page_ids', [])).intersection(ids) or
+               (not chapter and not b.get('auto_chapter')) for b in project_books):
+            continue
+        if any(b.get('id') == _auto_id(key) for b in existing):
+            continue
+        kind = infer_manga_kind(project, ordered)
+        series, label = infer_series_and_chapter(project, ordered)
+        first = ordered[0].get('params') or {}
+        title = project if not chapter or chapter in project else f'{project} · {chapter}'
+        db.save('manga_books', {
+            'id': _auto_id(key), 'title': title[:100], 'kind': kind,
+            'series': str(first.get('series') or series or (project if chapter else ''))[:80],
+            'chapter_label': chapter or label, 'project': project, 'auto_project': project,
+            'auto_chapter': chapter, 'auto_managed': True,
+            'reading_mode': normalize_reading_mode(first.get('reading_order'), kind=kind),
+            'hide_pages_in_gallery': True, 'tags': ['自动成册'], 'cover_id': ids[0],
+            'page_ids': ids, 'project_latest_at': latest,
+            **({'created_at': latest} if latest else {}),
+        })
         changed = True
-
     return changed
+
+
+def _auto_id(key):
+    return f'manga-auto-{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:16]}'
 
 
 def hydrate_manga_book(book: dict, *, db, include_pages: bool = True, summary_map: dict[str, dict] | None = None) -> dict:
     """Attach live gallery page summaries, cover URLs, and valid page counts to a manga_books record."""
     raw_ids = [str(pid).strip() for pid in (book.get('page_ids') or []) if str(pid).strip()]
     pages = []
-    missing_count = 0
+    missing_slots = []
     for idx, pid in enumerate(raw_ids, start=1):
         if summary_map is not None:
             base_summary = summary_map.get(pid)
             if not base_summary or base_summary.get('media_type') == 'video':
-                missing_count += 1
+                missing_slots.append(idx)
                 continue
             summary = dict(base_summary)
         else:
             row = db.get('gallery', pid) if db is not None else None
             if not row or row.get('media_type') == 'video':
-                missing_count += 1
+                missing_slots.append(idx)
                 continue
             summary = gallery_summary(row)
         summary['page_number'] = len(pages) + 1
@@ -511,7 +513,11 @@ def hydrate_manga_book(book: dict, *, db, include_pages: bool = True, summary_ma
         'cover_height': cover_page.get('height') if cover_page else None,
         'page_ids': [p['id'] for p in pages],
         'page_count': len(pages),
-        'missing_page_count': missing_count,
+        'missing_page_count': len(missing_slots),
+        'missing_slots': missing_slots,
+        'issues': page_issues(pages) if book.get('auto_managed') else [],
+        'auto_project': book.get('auto_project') or '',
+        'publication': book.get('publication', 'serial'),
         'created_at': book.get('created_at') or '',
         'updated_at': (book.get('project_latest_at') if book.get('auto_managed') and book.get('project_latest_at') else None)
         or book.get('updated_at')
@@ -577,18 +583,15 @@ def discover_uncollected_manga(*, db, summary_rows: list[dict] | None = None) ->
     rows.sort(key=lambda r: (str(r.get('created_at') or ''), str(r.get('id') or '')), reverse=True)
 
     uncollected_candidates = []
-    by_project: dict[str, list[dict]] = {}
+    by_project = _grouped(rows)
     for row in rows:
-        proj = resolve_record_project(row)
-        if proj:
-            by_project.setdefault(proj, []).append(row)
         if row['id'] not in collected_ids and is_candidate_manga_asset(row):
             uncollected_candidates.append(row)
 
     uncollected_sorted = sorted(uncollected_candidates, key=manga_page_sort_key)
 
     suggested_projects = []
-    for proj_name, proj_rows in by_project.items():
+    for (proj_name, chapter), proj_rows in by_project.items():
         uncollected_in_proj = [r for r in proj_rows if r['id'] not in collected_ids]
         if not uncollected_in_proj:
             continue
@@ -604,8 +607,10 @@ def discover_uncollected_manga(*, db, summary_rows: list[dict] | None = None) ->
         suggested_projects.append({
             'project': proj_name,
             'inferred_kind': inferred_kind,
-            'series': series,
-            'chapter_label': chapter_label,
+            'series': series or (proj_name if chapter else ''),
+            'chapter_label': chapter or chapter_label,
+            'issues': page_issues(proj_rows),
+            'title': proj_name if not chapter or chapter in proj_name else f'{proj_name} · {chapter}',
             'reading_mode': default_reading_mode_for_kind(inferred_kind),
             'page_count': len(ordered),
             'page_ids': [r['id'] for r in ordered[:MAX_MANGA_PAGES]],
@@ -631,7 +636,7 @@ def _validate_and_normalize_page_ids(raw_page_ids, *, from_project: str = '', db
                 if resolve_record_project(r) == clean_proj
             ]
             proj_rows.sort(key=manga_page_sort_key)
-            raw_page_ids = [r['id'] for r in proj_rows[:MAX_MANGA_PAGES]]
+            raw_page_ids = [r['id'] for r in proj_rows]
 
     if not isinstance(raw_page_ids, list) or not raw_page_ids:
         raise ValueError('请至少选择 1 页图片编入漫画章节或同人志')
@@ -672,9 +677,6 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
         reading_mode = default_reading_mode_for_kind(kind)
 
     project = normalize_project_name(body.get('project')) if 'project' in body else str(base.get('project') or '')
-    if project:
-        undismiss_auto_manga_project(db, project)
-
     if 'page_ids' in body or not existing:
         page_ids = _validate_and_normalize_page_ids(
             body.get('page_ids'),
@@ -682,16 +684,7 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
             db=db,
         )
     else:
-        seen_existing: set[str] = set()
-        page_ids = []
-        for raw_pid in (base.get('page_ids') or []):
-            pid = str(raw_pid or '').strip()
-            if not pid or pid in seen_existing:
-                continue
-            row = db.get('gallery', pid) if db is not None else None
-            if row and row.get('media_type') != 'video':
-                seen_existing.add(pid)
-                page_ids.append(pid)
+        page_ids = list(base.get('page_ids') or [])
 
     raw_title = str(body.get('title') if 'title' in body else (base.get('title') or '')).strip()
     if not raw_title:
@@ -714,9 +707,18 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
     else:
         tags = []
 
-    auto_managed = bool(base.get('auto_managed', False))
-    if not existing or any(k in body for k in ('page_ids', 'cover_id', 'title', 'project')):
-        auto_managed = False
+    structural_edit = page_ids != base.get('page_ids') or project != base.get('project')
+    auto_managed = bool(base.get('auto_managed') and not structural_edit)
+    if 'auto_managed' in body and base.get('auto_project'):
+        auto_managed = body['auto_managed'] is True and project == base.get('auto_project') and not structural_edit
+        if body['auto_managed'] is True and not base.get('auto_managed'):
+            groups = _grouped(_read_gallery_image_summaries(db))
+            rows = _numbered_pages(groups.get((project, base.get('auto_chapter', '')), []))
+            if not auto_managed or not rows or [r['id'] for r in rows[:len(page_ids)]] != page_ids:
+                raise ValueError('无法恢复同步，请先核对原项目、话号和页码，将本册恢复到与原项目一致的页序')
+    publication = body.get('publication', base.get('publication', 'serial'))
+    if publication not in ('serial', 'complete'):
+        raise ValueError('刊物状态无效')
 
     record = {
         **base,
@@ -729,6 +731,7 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
         'summary': str(body.get('summary') if 'summary' in body else (base.get('summary') or '')).strip()[:800],
         'project': project,
         'auto_managed': auto_managed,
+        'publication': publication,
         'reading_mode': reading_mode,
         'double_page': bool(body.get('double_page') if 'double_page' in body else base.get('double_page', False)),
         'hide_pages_in_gallery': bool(
@@ -765,13 +768,18 @@ def parse_comic_info_xml_safe(xml_bytes: bytes) -> dict:
 
     manga_val = _find_text('Manga').lower()
     reading_mode = 'rtl' if manga_val in {'yes', 'yesandrighttoleft', 'rtl'} else ('ltr' if manga_val == 'no' else '')
+    custom_mode = _find_text('StudioReadingMode')
+    custom_kind = _find_text('StudioKind')
+    number = _find_text('Number')
     return {
+        **({'kind': custom_kind} if custom_kind in MANGA_KINDS else {}),
         'title': _find_text('Title')[:100],
         'author': (_find_text('Writer') or _find_text('Penciller'))[:80],
         'series': _find_text('Series')[:80],
-        'chapter_label': (f"#{_find_text('Number')}" if _find_text('Number') else '')[:40],
+        'chapter_label': (_find_text('StudioChapter') or (f'#{number}' if number else ''))[:40],
         'summary': _find_text('Summary')[:800],
-        **({'reading_mode': reading_mode} if reading_mode else {}),
+        **({'reading_mode': custom_mode} if custom_mode in READING_MODES else
+           {'reading_mode': reading_mode} if reading_mode else {}),
     }
 
 
@@ -853,6 +861,7 @@ async def export_manga_book_cbz(book: dict, *, db, gallery) -> bytes:
             series=hydrated['series'] or hydrated['project'] or hydrated['title'],
             summary=hydrated['summary'],
             reading_direction=direction,
+            chapter_label=hydrated['chapter_label'], kind=hydrated['kind'], reading_mode=hydrated['reading_mode'],
         )
     finally:
         if hasattr(gallery, 'should_prune_local') and gallery.should_prune_local():

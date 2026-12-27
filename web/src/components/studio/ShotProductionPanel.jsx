@@ -86,13 +86,13 @@ export default function ShotProductionPanel({
       ) : (
         <div className="stack" style={{ gap: '10px' }}>
           {shots.map((shot, idx) => (
-            <div key={idx} className="studio-shot-card">
+            <div key={shot.shotId} className="studio-shot-card">
               <div className="studio-shot-header">
                 <div className="row wrap" style={{ gap: '6px' }}>
                   <strong>{shot.title}</strong>
                   <span className="pill tone-info">{shot.recommended_workflow_id}</span>
                   <span className="pill tone-muted">{shot.width}×{shot.height}</span>
-                  {(shot.character_names || []).map(cn => (
+                  {[...new Set(shot.character_names || [])].map(cn => (
                     <span key={cn} className="pill tone-ok">角色：{cn}</span>
                   ))}
                 </div>

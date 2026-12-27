@@ -47,7 +47,7 @@ export default function CharacterBiblePanel({
       <div className="studio-char-grid">
         {characters.map((char, idx) => (
           <div key={char.id || idx} className="studio-char-card">
-            <div className="row between" style={{ gap: '8px' }}>
+            <div className="row between studio-char-identity" style={{ gap: '8px' }}>
               <input
                 aria-label={`角色 ${idx + 1} 名称`}
                 value={char.name}

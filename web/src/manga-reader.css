@@ -1,3 +1,8 @@
+.shelf-view { max-width: min(46vw, 220px); min-width: 0; }
+.shelf-series { color: var(--accent); background: none; border: 0; padding: 0; font-size: 12px; cursor: pointer; }
+.shelf-update { color: var(--accent); }
+.book-alert { color: var(--danger, #c96024); overflow-wrap: anywhere; font-size: 13px; }
+
 /* ==========================================================================
    Drawing Studio — Separated Gallery / Manga Bookshelf, Immersive Manga Reader
    & Mobile/Desktop Filter Toolbar Layout Refinements
@@ -158,7 +163,7 @@
 
 .library-mode-switch {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
   padding: 5px;
   border-radius: 12px;
@@ -211,6 +216,9 @@
   color: var(--on-primary);
 }
 
+@media (max-width: 680px) {
+  .library-mode-switch .library-sub-label { display: none; }
+}
 @media (max-width: 420px) {
   .library-mode-switch > button {
     font-size: 12.5px;

@@ -7,6 +7,8 @@ import mimetypes
 import os
 import re
 import subprocess
+import tempfile
+import textwrap
 import time
 import uuid
 from pathlib import Path
@@ -295,26 +297,38 @@ class Gallery:
             fps = float(rate)
         if fps <= 0 or fps > 240:
             fps = 24.0
-        return int(video['width']), int(video['height']), fps, has_audio
+        return int(video['width']), int(video['height']), fps, has_audio, float(info['format']['duration'])
 
     @classmethod
-    def concat_videos(cls, sources, destination, trim_overlap_frames=0, crf=15):
+    def concat_videos(cls, sources, destination, trim_overlap_frames=0, crf=15, clips=None):
+        target = Path(destination).resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='studio-clip-', dir=target.parent) as scratch:
+            rendered = cls._render_clips(sources, Path(scratch) / ('render' + target.suffix),
+                                         trim_overlap_frames, crf, clips, Path(scratch))
+            rendered.replace(target)
+        return target
+
+    @classmethod
+    def _render_clips(cls, sources, destination, trim_overlap_frames, crf, clips, scratch):
         """Concatenate H3 segments seamlessly; trim_overlap_frames uses H3's 24fps time base across 24/48/60fps clips."""
         from .workflows import parse_video_crf
         crf = parse_video_crf(crf, default=15)
-        paths = [Path(s) for s in sources]
+        paths = [Path(s).resolve() for s in sources]
+        if clips is None:
+            clips = [{} for _ in paths]
+        if not isinstance(clips, list) or len(clips) != len(paths) or any(not isinstance(c, dict) for c in clips):
+            raise ValueError('时间轴与视频数量不一致')
         if len(paths) < 2:
             raise ValueError('至少需要选择 2 段视频才能拼接')
         trim = int(trim_overlap_frames or 0)
         if trim < 0 or trim > 240:
             raise ValueError('重叠裁剪帧数须在 0 到 240 之间')
         overlap_seconds = trim / 24.0
-        destination = Path(destination)
-        destination.parent.mkdir(parents=True, exist_ok=True)
         try:
             metas = [cls._probe_video(p) for p in paths]
-            w, h, fps, _ = metas[0]
-            all_audio = all(m[3] for m in metas)
+            w, h, fps = metas[0][:3]
+            has_audio = any(m[3] for m in metas)
             cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y']
             for p in paths:
                 cmd += ['-i', str(p)]
@@ -323,9 +337,14 @@ class Gallery:
             for idx in range(len(paths)):
                 seg_fps = metas[idx][2]
                 seg_trim_frames = int(round(overlap_seconds * seg_fps)) if (idx > 0 and trim > 0) else 0
-                vchain = []
-                if seg_trim_frames > 0:
-                    vchain.append(f'trim=start_frame={seg_trim_frames}')
+                clip = clips[idx]
+                start = float(clip.get('start') or 0) + seg_trim_frames / seg_fps
+                end = float(clip.get('end') or metas[idx][4])
+                volume = float(clip.get('volume', 100)) / 100
+                if not (0 <= start < end <= metas[idx][4] + 0.05 and 0 <= volume <= 2):
+                    raise ValueError(f'第 {idx+1} 段裁剪时间或音量不正确')
+                duration = end - start
+                vchain = [f'trim=start={start:.6f}:end={end:.6f}']
                 vchain += [
                     'setpts=PTS-STARTPTS',
                     f'scale={w}:{h}:force_original_aspect_ratio=decrease',
@@ -334,16 +353,26 @@ class Gallery:
                     f'fps={fps:.6g}',
                     'format=yuv420p',
                 ]
+                caption = str(clip.get('subtitle') or '').strip()
+                if caption:
+                    if len(caption) > 80:
+                        raise ValueError('每段字幕最多 80 个字')
+                    name = f'caption{idx}.txt'
+                    (scratch / name).write_text(textwrap.fill(caption, 20), encoding='utf-8')
+                    size = max(10, int(min(w / 23, h / 18)))
+                    vchain.append(f'drawtext=textfile={name}:expansion=none:fontsize={size}:fontcolor=white:'
+                                  'borderw=2:bordercolor=black:x=(w-text_w)/2:y=h*0.9-text_h')
                 filters.append(f'[{idx}:v]' + ','.join(vchain) + f'[v{idx}]')
                 concat_inputs.append(f'[v{idx}]')
-                if all_audio:
-                    achain = []
-                    if idx > 0 and trim > 0:
-                        achain.append(f'atrim=start={overlap_seconds:.6f}')
-                    achain.append('asetpts=PTS-STARTPTS')
-                    filters.append(f'[{idx}:a]' + ','.join(achain) + f'[a{idx}]')
+                if has_audio:
+                    if metas[idx][3]:
+                        source = (f'[{idx}:a]atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-STARTPTS,'
+                                  f'volume={volume:.4f},aresample=48000,aformat=channel_layouts=stereo,apad')
+                    else:
+                        source = 'anullsrc=r=48000:cl=stereo'
+                    filters.append(f'{source},atrim=duration={duration:.6f}[a{idx}]')
                     concat_inputs.append(f'[a{idx}]')
-            if all_audio:
+            if has_audio:
                 filters.append(''.join(concat_inputs) + f'concat=n={len(paths)}:v=1:a=1[vout][aout]')
                 maps = ['-map', '[vout]', '-map', '[aout]', '-c:a', 'aac', '-b:a', '192k']
             else:
@@ -352,13 +381,13 @@ class Gallery:
             cmd += ['-filter_complex', ';'.join(filters)] + maps + [
                 '-c:v', 'libx264', '-crf', str(crf), '-preset', 'medium', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(destination),
             ]
-            subprocess.run(cmd, capture_output=True, timeout=600, check=True)
+            subprocess.run(cmd, cwd=scratch, capture_output=True, timeout=600, check=True)
             return destination
         except FileNotFoundError as exc:
-            destination.unlink(missing_ok=True)
             raise RuntimeError('拼接视频需要 ffmpeg 与 ffprobe，请安装后重试') from exc
-        except (subprocess.SubprocessError, ValueError, KeyError, IndexError) as exc:
-            destination.unlink(missing_ok=True)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError(f'视频参数有误：{exc}') from exc
+        except (subprocess.SubprocessError, KeyError, IndexError) as exc:
             raise RuntimeError(f'视频拼接失败: {exc}') from exc
 
     @staticmethod

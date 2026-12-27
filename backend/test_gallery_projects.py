@@ -382,6 +382,25 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(res.json()['project'], '视频项目')
                     await asyncio.sleep(0.05)
 
+    async def test_mixed_audio_timeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            silent, voiced, result = (Path(tmp) / f'{name}.mp4' for name in ('a', 'b', 'combined'))
+            for path in (silent, voiced):
+                args = ['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=green:s=320x240:d=1']
+                if path == voiced:
+                    args += ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=1']
+                subprocess.run(args + [str(path)], check=True)
+            Gallery.concat_videos([silent, voiced], result, clips=[
+                {'subtitle': "test ' % []", 'end': .5}, {'start': .2, 'volume': 0},
+            ])
+            _, _, _, has_audio, duration = Gallery._probe_video(result)
+            self.assertTrue(has_audio)
+            self.assertAlmostEqual(duration, 1.3, delta=.08)
+            original = result.read_bytes()
+            with self.assertRaises(ValueError):
+                Gallery.concat_videos([silent, voiced], result, clips=[{'start': 2}, {}])
+            self.assertEqual(result.read_bytes(), original)
+
     async def test_drive_class_folders_and_move_helpers(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

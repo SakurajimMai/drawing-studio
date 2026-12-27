@@ -40,7 +40,7 @@ export default function Gallery({
 }) {
   const [libraryMode, setLibraryMode] = useState(() => {
     const saved = loadStoredJson('studio-library-mode', 'gallery');
-    return saved === 'manga' ? 'manga' : 'gallery';
+    return ['manga', 'video'].includes(saved) ? saved : 'gallery';
   });
   const [excludeManga, setExcludeManga] = useState(true);
   const [mangaCounts, setMangaCounts] = useState({ booksCount: 0, uncollectedCount: 0, suggestedCount: 0 });
@@ -52,7 +52,14 @@ export default function Gallery({
   const [loading, setLoading] = useState(false);
   const [q, setQ] = useState('');
   const [favorite, setFavorite] = useState(false);
-  const [mediaFilter, setMediaFilter] = useState('');
+  const mediaFilter = libraryMode === 'video' ? 'video' : 'image';
+  const switchLibrary = mode => {
+    setLibraryMode(mode);
+    setPage(1);
+    setSelected([]);
+    setSelecting(false);
+    setTag('');
+  };
   const [project, setProject] = useState('');
   const [model, setModel] = useState('');
   const [date, setDate] = useState('');
@@ -275,7 +282,14 @@ export default function Gallery({
     setBusy(true);
     setError('');
     try {
-      await post('/api/gallery/batch', { ids: selected, action, value });
+      const payload = { ids: selected, action, value };
+      try {
+        await post('/api/gallery/batch', payload);
+      } catch (err) {
+        if (action !== 'delete' || !err.message.startsWith('删除会造成')) throw err;
+        if (!confirm(err.message + '\n确认仍然删除全部选中作品？')) return;
+        await post('/api/gallery/batch', { ...payload, confirm_manga: true });
+      }
       if (action === 'delete') window.dispatchEvent(new Event('studio:gallery-changed'));
       if (action === 'project' || action === 'album' || action === 'delete') {
         await refreshProjects?.();
@@ -353,29 +367,32 @@ export default function Gallery({
     }
   };
 
-  const hasActiveFilters = Boolean(project || model || lora || date || tag || favorite || mediaFilter || !excludeManga);
+  const hasActiveFilters = Boolean(project || model || lora || date || tag || favorite || !excludeManga);
 
   return (
     <div className="stack">
       {/* Top Segmented Separation: Artwork Gallery vs Manga / Doujinshi Bookshelf */}
-      <div className="library-mode-switch" role="tablist" aria-label="画廊与漫画视图切换">
+      <div className="library-mode-switch" role="tablist" aria-label="插画与视频、漫画切换">
         <button
           type="button"
           role="tab"
           aria-selected={libraryMode === 'gallery'}
           className={libraryMode === 'gallery' ? 'active' : ''}
-          onClick={() => setLibraryMode('gallery')}
+          onClick={() => switchLibrary('gallery')}
         >
           <Images size={16} aria-hidden="true" />
-          <span>画廊<span className="library-sub-label"> · 插画与视频</span></span>
-          <em className="library-count-pill">{effectiveProjectStats?.total ?? total}</em>
+          <span>画廊<span className="library-sub-label"> · 插画</span></span>
+        </button>
+        <button type="button" role="tab" aria-selected={libraryMode === 'video'}
+          className={libraryMode === 'video' ? 'active' : ''} onClick={() => switchLibrary('video')}>
+          <Film size={16} /><span>视频<span className="library-sub-label"> · 短剧与片段</span></span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={libraryMode === 'manga'}
           className={libraryMode === 'manga' ? 'active' : ''}
-          onClick={() => setLibraryMode('manga')}
+          onClick={() => switchLibrary('manga')}
         >
           <BookOpen size={16} aria-hidden="true" />
           <span>漫画<span className="library-sub-label"> · 章节与同人志</span></span>
@@ -525,16 +542,11 @@ export default function Gallery({
 
       <div className="gallery-filter-row">
         <div className="chips scroll">
-          <button type="button" className={!favorite && !mediaFilter ? 'selected' : ''} onClick={() => { setFavorite(false); setMediaFilter(''); setPage(1); }}>
+          <button type="button" className={!favorite && !tag ? 'selected' : ''} onClick={() => { setFavorite(false); setTag(''); setPage(1); }}>
             全部
           </button>
-          <button type="button" className={mediaFilter === 'video' ? 'selected' : ''} onClick={() => { setMediaFilter(v => (v === 'video' ? '' : 'video')); setPage(1); }}>
-            <Film size={14} />
-            视频
-          </button>
-          <button type="button" className={mediaFilter === 'image' ? 'selected' : ''} onClick={() => { setMediaFilter(v => (v === 'image' ? '' : 'image')); setPage(1); }}>
-            图片
-          </button>
+          {libraryMode === 'video' && <button type="button" className={tag === '短剧成片' ? 'selected' : ''}
+            onClick={() => { setTag(tag === '短剧成片' ? '' : '短剧成片'); setPage(1); }}>短剧成片</button>}
           <button type="button" className={favorite ? 'selected' : ''} onClick={() => { setFavorite(v => !v); setPage(1); }}>
             <Heart size={14} />
             收藏
@@ -592,7 +604,7 @@ export default function Gallery({
             </select>
           </Field>
           <Field label="生成日期"><input type="date" value={date} onChange={e => { setDate(e.target.value); setPage(1); }} /></Field>
-          <Button onClick={() => { setProject(''); setModel(''); setDate(''); setTag(''); setQ(''); setLora(''); setMediaFilter(''); setFavorite(false); setExcludeManga(true); setOrder('desc'); setPage(1); }}>
+          <Button onClick={() => { setProject(''); setModel(''); setDate(''); setTag(''); setQ(''); setLora(''); setFavorite(false); setExcludeManga(true); setOrder('desc'); setPage(1); }}>
             清除筛选
           </Button>
         </div>
@@ -700,7 +712,7 @@ export default function Gallery({
 
       {!items.length && !loading && !error ? (
         <Empty>
-          <span>画廊中还没有单图或视频作品。生成、导入或点击「同步 Drive」的作品会显示在这里。</span>
+          <span>{libraryMode === 'video' ? '还没有符合条件的视频' : '还没有符合条件的图片'}</span>
           {excludeManga && (mangaCounts.booksCount > 0 || mangaCounts.suggestedCount > 0 || mangaCounts.uncollectedCount > 0) && (
             <div className="row wrap" style={{ gap: '8px', justifyContent: 'center', marginTop: '6px' }}>
               <Button primary onClick={() => setLibraryMode('manga')}>
@@ -795,7 +807,14 @@ export default function Gallery({
           onUpscale={() => { setUpscale(detail); closeDetail(); }}
           onVideoUpscale={() => { setVideoUpscale(detail); closeDetail(); }}
           onDelete={async () => {
-            await remove(`/api/gallery/${enc(detail.id)}`);
+            const path = `/api/gallery/${enc(detail.id)}`;
+            try {
+              await remove(path);
+            } catch (err) {
+              if (!err.message.startsWith('删除会造成')) throw err;
+              if (!confirm(err.message + '\n确认仍然删除？')) return;
+              await remove(path + '?confirm_manga=true');
+            }
             window.dispatchEvent(new Event('studio:gallery-changed'));
             closeDetail();
             await refreshProjects?.();

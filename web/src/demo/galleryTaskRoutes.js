@@ -383,8 +383,17 @@ export function registerGalleryAndTaskDemoRoutes(router) {
   router.register('GET', '/api/gallery', ({ state, search, clone }) => buildGalleryPage(state, search, clone));
   router.register('POST', '/api/gallery/prune-local', () => ({ ok: true, pruned: 2, freed_bytes: 18432000 }));
   router.register('POST', '/api/gallery/sync', ({ state }) => ({ ok: true, projects_found: state.customProjects.length, added: 0, moved: 0 }));
+  const guardPages = (state, ids) => {
+    const affected = [];
+    for (const book of state.mangaBooks || []) {
+      const slots = (book.page_ids || []).flatMap((id, i) => ids.includes(id) ? ['P' + String(i+1).padStart(2, '0')] : []);
+      if (slots.length) affected.push('《' + book.title + '》' + slots.join('、'));
+    }
+    if (affected.length) throw new Error('删除会造成以下刊物缺页：\n' + affected.join('\n'));
+  };
   router.register('POST', '/api/gallery/batch', ({ state, body }) => {
     const ids = Array.isArray(body.ids) ? body.ids : [];
+    if (body.action === 'delete' && body.confirm_manga !== true) guardPages(state, ids);
     if (body.action === 'delete') state.gallery = state.gallery.filter(i => !ids.includes(i.id));
     else if (body.action === 'favorite') for (const i of state.gallery) if (ids.includes(i.id)) i.favorite = Boolean(body.value);
     else if (body.action === 'project' || body.action === 'album') {
@@ -409,7 +418,7 @@ export function registerGalleryAndTaskDemoRoutes(router) {
       height: 400,
       duration: 3.0,
       media_url: `${state.baseUrl}demo/h3-sample.mp4`,
-      tags: ['MiniMax-H3', '无痕拼接'],
+      tags: ['MiniMax-H3', '无痕拼接', ...(body.clips ? ['短剧成片'] : [])],
       svgOpts: { title: 'MiniMax H3 无痕拼接成片', subtitle: 'Demo 视频合成样片 · 720×400', badge: 'CONCAT MP4', palette: 'arctic', style: 'video' },
       params: { workflow_id: 'h3-fl2va-continue-8step-int8', width: 720, height: 400, steps: 8 },
     });
@@ -453,7 +462,8 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     }
     return clone(item);
   });
-  router.register('DELETE', '/api/gallery/:id', ({ state, params }) => {
+  router.register('DELETE', '/api/gallery/:id', ({ state, params, search }) => {
+    if (search.get('confirm_manga') !== 'true') guardPages(state, [params.id]);
     if (!state.gallery.some(i => i.id === params.id)) throw new Error(`找不到作品 ${params.id}`);
     state.gallery = state.gallery.filter(i => i.id !== params.id);
     return { ok: true };
@@ -475,13 +485,13 @@ export function registerGalleryAndTaskDemoRoutes(router) {
   const hydrateDemoBook = (book, cloneFn) => {
     const rawIds = Array.isArray(book.page_ids) ? book.page_ids : [];
     const pages = [];
-    let missingCount = 0;
+    const missing = [];
     for (let i = 0; i < rawIds.length; i++) {
       const row = stateRefGalleryFind(rawIds[i]);
       if (row && row.media_type !== 'video') {
         pages.push({ ...cloneFn(row), page_number: pages.length + 1 });
       } else {
-        missingCount += 1;
+        missing.push(i + 1);
       }
     }
     function stateRefGalleryFind(id) {
@@ -498,7 +508,8 @@ export function registerGalleryAndTaskDemoRoutes(router) {
       cover_height: cover?.height || null,
       page_ids: pages.map(p => p.id),
       page_count: pages.length,
-      missing_page_count: missingCount,
+      missing_page_count: missing.length,
+      missing_slots: missing,
       pages,
     };
   };
@@ -581,11 +592,13 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     }
     pageIds = pageIds.filter(id => state.gallery.some(g => g.id === id && g.media_type !== 'video'));
     if (!pageIds.length) throw new Error('请至少选择 1 页图片编入漫画章节或同人志');
+    if (pageIds.length > MAX_MANGA_PAGES) throw new Error('每册最多 ' + MAX_MANGA_PAGES + ' 页');
     const kind = ['comic', 'doujinshi', 'webtoon'].includes(body.kind) ? body.kind : 'comic';
     const now = new Date().toISOString();
     const rec = {
       id: `demo-manga-${++state.seq}`,
       title: String(body.title || body.project || '新建漫画章节').trim(),
+      publication: body.publication || 'serial',
       kind,
       author: String(body.author || '').trim(),
       series: String(body.series || '').trim(),
@@ -672,9 +685,6 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     }
     Object.assign(found, nextPatch, { updated_at: new Date().toISOString() });
     if (Array.isArray(found.page_ids)) {
-      found.page_ids = found.page_ids.filter(id =>
-        state.gallery.some(g => g.id === id && g.media_type !== 'video'),
-      );
       if (!found.cover_id || !found.page_ids.includes(found.cover_id)) {
         found.cover_id = found.page_ids[0] || '';
       }
@@ -688,6 +698,7 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     const [removed] = state.mangaBooks.splice(idx, 1);
     if (search.get('delete_pages') === 'true') {
       const dead = new Set(removed.page_ids || []);
+      for (const book of state.mangaBooks) for (const id of book.page_ids || []) dead.delete(id);
       state.gallery = state.gallery.filter(g => !dead.has(g.id));
     }
     return { ok: true };

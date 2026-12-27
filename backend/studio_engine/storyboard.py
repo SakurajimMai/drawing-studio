@@ -559,8 +559,13 @@ async def breakdown_storyboard(
                 if parsed_arr:
                     raw_shots = parsed_arr[:shot_count]
                     llm_used = True
-        except Exception as exc:
-            llm_note = f'LLM 拆镜回退本地结构化引擎：{exc}'
+            if not llm_used:
+                reason = f'HTTP {status_code}' if status_code != 200 else '未返回有效分镜'
+                llm_note = f'大模型{reason}，已改用本地拆镜'
+        except Exception:
+            llm_note = '大模型请求或解析失败，已改用本地拆镜'
+    elif use_llm:
+        llm_note = '大模型未就绪，已改用本地拆镜'
 
     if not raw_shots:
         beats = _parse_script_lines(script)

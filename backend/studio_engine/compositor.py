@@ -181,6 +181,8 @@ def _draw_speech_bubble(draw: ImageDraw.ImageDraw, panel_rect: tuple[int, int, i
     style = str(bubble.get('style') or 'speech').strip().lower()
 
     font_size = max(15, min(32, int(round(min(pw, ph) * 0.055))))
+    if bubble.get('font_size') is not None:
+        font_size = max(12, min(48, int(bubble['font_size'])))
     font = _load_font(font_size)
     max_units = max(6, min(16, int(pw / (font_size * 1.15)) - 2))
     lines = _wrap_bubble_text(text, max_chars_per_line=max_units)
@@ -341,7 +343,8 @@ def render_composed_page_bytes(
 
         src_img = panel_pil_images[idx] if idx < len(panel_pil_images) else None
         if src_img is not None:
-            fitted = ImageOps.fit(src_img.convert('RGB'), (pw, ph), method=lanczos, centering=(0.5, 0.38))
+            fitted = ImageOps.fit(src_img.convert('RGB'), (pw, ph), method=lanczos,
+                                  centering=p_spec.get('centering', (0.5, 0.38)))
             fitted = apply_manga_tone(fitted, tone_mode)
             page.paste(fitted, (x1, y1))
         else:
@@ -442,7 +445,14 @@ def resolve_compose_template(body: dict, page_templates: list[dict]) -> dict:
                 raise ValueError(f'第 {idx + 1} 个自定义分格 box 须为数字') from exc
             if not (0.0 <= bx1 < bx2 <= 1.0 and 0.0 <= by1 < by2 <= 1.0):
                 raise ValueError(f'第 {idx + 1} 个自定义分格 box 须在 [0, 1] 归一化区间内')
-            validated_panels.append({'label': str(cp.get('label') or f'第 {idx + 1} 格'), 'box': [bx1, by1, bx2, by2]})
+            try:
+                center = (float(cp.get('cropX', 50))/100, float(cp.get('cropY', 38))/100)
+            except (ValueError, TypeError) as exc:
+                raise ValueError('裁切焦点须为数字') from exc
+            if not all(0 <= n <= 1 for n in center):
+                raise ValueError('裁切焦点超出范围')
+            validated_panels.append({'label': str(cp.get('label') or f'第 {idx + 1} 格'),
+                                     'box': [bx1, by1, bx2, by2], 'centering': center})
         try:
             custom_cw = int(body.get('canvas_width') or 1200)
             custom_ch = int(body.get('canvas_height') or 1700)

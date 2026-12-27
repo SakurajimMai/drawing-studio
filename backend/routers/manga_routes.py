@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import time
+import math
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
@@ -11,6 +13,8 @@ from fastapi.responses import Response
 from ..civitai import read_json_dict
 from ..gallery import normalize_project_name
 from ..manga import (
+    _group_key,
+    MAX_CBZ_TOTAL_BYTES,
     create_or_update_manga_book,
     discover_uncollected_manga,
     dismiss_auto_manga_project,
@@ -52,6 +56,7 @@ async def list_manga_books(
     )
     summary_map = {r['id']: r for r in summary_rows} if summary_rows is not None else None
     raw_books = m.db.list('manga_books')
+    progress = {p['id']: p for p in m.db.list('reading_progress')}
     hydrated = [hydrate_manga_book(b, db=m.db, include_pages=True, summary_map=summary_map) for b in raw_books]
 
     clean_kind = kind.strip().lower()
@@ -60,6 +65,7 @@ async def list_manga_books(
 
     filtered = []
     for item in hydrated:
+        item['progress'] = progress.get(item['id'])
         if clean_kind and item['kind'] != clean_kind:
             continue
         if favorite and not item['favorite']:
@@ -115,7 +121,10 @@ async def import_manga_cbz(request: Request):
     if not upload or not hasattr(upload, 'read'):
         raise HTTPException(400, '请选择要导入的 .cbz 或 .zip 漫画包文件')
 
-    raw_bytes = await upload.read()
+    try:
+        raw_bytes = await upload.read(MAX_CBZ_TOTAL_BYTES + 1)
+    finally:
+        await upload.close()
     try:
         comic_meta, pages = extract_cbz_entries(raw_bytes)
         raw_project = form.get('project')
@@ -131,7 +140,7 @@ async def import_manga_cbz(request: Request):
         or stem_title
         or '导入同人志'
     )[:100]
-    kind = normalize_manga_kind(form.get('kind') or ('doujinshi' if comic_meta.get('reading_mode') == 'rtl' else 'comic'))
+    kind = normalize_manga_kind(form.get('kind') or comic_meta.get('kind') or ('doujinshi' if comic_meta.get('reading_mode') == 'rtl' else 'comic'))
     reading_mode = normalize_reading_mode(
         form.get('reading_mode') or comic_meta.get('reading_mode') or '',
         kind=kind,
@@ -191,7 +200,36 @@ async def get_manga_book(book_id: str):
     prev_book, next_book = resolve_sibling_chapters(row, m.db.list('manga_books'))
     hydrated['prev_book'] = prev_book
     hydrated['next_book'] = next_book
+    hydrated['progress'] = m.db.get('reading_progress', book_id)
     return hydrated
+
+
+@router.post('/api/manga/{book_id}/progress')
+async def save_progress(book_id: str, request: Request):
+    db = get_main().db
+    data = await read_json_dict(request)
+    book = hydrate_manga_book(_require_manga_book(book_id), db=db, include_pages=False)
+    ids = book['page_ids']
+    previous = db.get('reading_progress', book_id) or {}
+    page = data.get('pageId')
+    bookmarks = data.get('bookmarks', [])
+    if page not in ids or not isinstance(bookmarks, list) or any(p not in ids for p in bookmarks):
+        raise HTTPException(409, '页序已变化，请刷新后继续阅读')
+    try:
+        offset = float(data.get('offset', 0))
+        stamp = int(data.get('updatedAt', 0))
+    except (ValueError, TypeError, OverflowError):
+        raise HTTPException(400, '无效的阅读进度') from None
+    if not math.isfinite(offset) or not 0 <= offset <= 1 or stamp <= 0:
+        raise HTTPException(400, '无效的阅读位置')
+    stamp = min(stamp, round(time.time() * 1000) + 60000)
+    if previous.get('updatedAt', 0) > stamp:
+        return previous
+    return db.save('reading_progress', {
+        'id': book_id, 'pageId': page, 'pageIndex': ids.index(page), 'offset': offset,
+        'totalPages': len(ids), 'completed': page == ids[-1] and data.get('completed') is True,
+        'bookmarks': list(dict.fromkeys(bookmarks)), 'updatedAt': stamp,
+    })
 
 
 @router.patch('/api/manga/{book_id}')
@@ -218,8 +256,9 @@ async def delete_manga_book(book_id: str, delete_pages: bool = False):
     page_ids = [str(pid) for pid in (row.get('page_ids') or []) if pid]
     auto_proj = str(row.get('auto_project') or (row.get('project') if row.get('auto_managed') else '') or '').strip()
     m.db.delete('manga_books', book_id)
+    m.db.delete('reading_progress', book_id)
     if auto_proj and not delete_pages:
-        dismiss_auto_manga_project(m.db, auto_proj)
+        dismiss_auto_manga_project(m.db, _group_key(auto_proj, row.get('auto_chapter')))
     deleted_pages = 0
     if delete_pages:
         other_used = {
@@ -236,11 +275,14 @@ async def delete_manga_book(book_id: str, delete_pages: bool = False):
 
 
 @router.get('/api/manga/{book_id}/cbz')
-async def download_manga_book_cbz(book_id: str):
+async def download_manga_book_cbz(book_id: str, allow_incomplete: bool = False):
     m = get_main()
     if m.gallery is None:
         raise HTTPException(503, '图库服务尚未就绪')
     row = _require_manga_book(book_id)
+    info = hydrate_manga_book(row, db=m.db)
+    if not allow_incomplete and (info['missing_slots'] or info['issues']):
+        raise HTTPException(409, '刊物有缺页或页序异常，请核对后再导出')
     try:
         cbz_bytes = await export_manga_book_cbz(row, db=m.db, gallery=m.gallery)
     except FileNotFoundError as exc:

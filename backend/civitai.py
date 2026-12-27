@@ -533,7 +533,7 @@ def _build_installed_index(installed_models: list[dict] | None) -> dict:
                 base = PurePosixPath(fn.replace('\\', '/')).name.lower()
                 by_filename.setdefault(base, row)
                 cat_vid = catalog_vid_by_fn.get(base)
-                if cat_vid:
+                if cat_vid and not vid:
                     by_vid.setdefault(cat_vid, row)
 
     return {'by_vid': by_vid, 'by_sha': by_sha, 'by_filename': by_filename}
@@ -546,22 +546,26 @@ def _match_installed_version(
     sha256: str,
     filename: str,
 ) -> dict | None:
-    if version_id is not None:
-        hit = installed_idx['by_vid'].get(str(version_id))
-        if hit:
-            return hit
-        fallback_fn = f'civitai_model_{version_id}.safetensors'.lower()
-        hit = installed_idx['by_filename'].get(fallback_fn)
-        if hit:
-            return hit
     if sha256:
         hit = installed_idx['by_sha'].get(sha256.lower())
         if hit:
             return hit
+    candidates = []
+    if version_id is not None:
+        candidates.append(installed_idx['by_vid'].get(str(version_id)))
+        candidates.append(installed_idx['by_filename'].get(f'civitai_model_{version_id}.safetensors'))
     if filename:
-        hit = installed_idx['by_filename'].get(filename.lower())
-        if hit:
-            return hit
+        candidates.append(installed_idx['by_filename'].get(filename.lower()))
+    for row in candidates:
+        if not row:
+            continue
+        vid = str(row.get('civitai_version_id') or '').strip()
+        digest = str(row.get('sha256') or '').lower().strip()
+        if version_id is not None and vid and vid != str(version_id):
+            continue
+        if sha256 and digest and digest != sha256.lower():
+            continue
+        return row
     return None
 
 

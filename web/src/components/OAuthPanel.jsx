@@ -655,6 +655,7 @@ function OAuthAccountCard({
     setCodeOrUrl('');
   };
 
+  const remoteBrowser = !IS_DEMO && !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
   const launchFlow = async ({
     flowMode,
     busyKey,
@@ -684,7 +685,7 @@ function OAuthAccountCard({
         ...extraPayload,
       });
       completedFlowIdRef.current = '';
-      setRemoteFallbackOpen(flowMode === 'web_callback' ? false : res?.flow_mode === 'manual');
+      setRemoteFallbackOpen(res?.flow_mode === 'manual' || (remoteBrowser && res?.flow_mode === 'loopback'));
       setFlow(res);
       setCodeOrUrl('');
       if (popup && !popup.closed) {
@@ -903,6 +904,14 @@ function OAuthAccountCard({
       )}
       <ErrorBox error={error} />
 
+      {isDrive && remoteBrowser && !flow && (!configured || showReauth) && (
+        <div className="row wrap">
+          <span className="muted small">远程授权 · Web 客户端可使用本站回调，桌面客户端可能需要粘贴回调地址。</span>
+          <Button className="mini-btn" onClick={() => setShowAdvanced(true)} disabled={!!busy}>
+            设备码与回调设置
+          </Button>
+        </div>
+      )}
       {!configured ? (
         canOneClick ? (
           !flow && <OneClickAuthButtons busy={busy} disabled={!!busy} onStart={startOneClick} />
@@ -1014,7 +1023,9 @@ function OAuthAccountCard({
               <span>
                 {isDevice
                   ? '输入上方验证码并点击允许后将自动完成登录（免回调，支持远程纯 IP 服务器与手机跨屏授权）'
-                  : '等待你在浏览器点击「允许」… 授权完成后将自动登录，无需复制回调地址'}
+                  : remoteBrowser && flow.flow_mode === 'loopback'
+                    ? '检测到远程访问。请在下方粘贴授权后的回调地址。'
+                    : '正在等待 Google 授权'}
               </span>
             </div>
 
