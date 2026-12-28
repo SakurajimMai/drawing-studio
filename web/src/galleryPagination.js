@@ -78,3 +78,11 @@ export function resolveMediaSources(item, { preferOriginal = false } = {}) {
     fallbackSrc: originalSrc,
   };
 }
+
+export function readerPageSources(page, failed, loadedSrc) {
+  const { targetSrc, fallbackSrc, baseSrc } = resolveMediaSources(page);
+  const src = [targetSrc, fallbackSrc, baseSrc].find(url => url && !failed.includes(url));
+  const ready = Boolean(src && loadedSrc === src);
+  const placeholder = !ready && src && src !== baseSrc && !failed.includes(baseSrc) ? baseSrc : '';
+  return { src, ready, placeholder };
+}

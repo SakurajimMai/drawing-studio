@@ -4,7 +4,7 @@ import {
   RotateCcw, ScrollText, SlidersHorizontal, Star, Trash2, X, ZoomIn, ZoomOut,
   ChevronLeft, ChevronRight,
 } from 'lucide-react';
-import { resolveMediaSources } from '../galleryPagination';
+import { readerPageSources, resolveMediaSources } from '../galleryPagination';
 import { api, enc, list } from '../api';
 import {
   READER_BACKGROUNDS,
@@ -46,30 +46,20 @@ export {
 };
 
 function ReaderPageImage({ page, label, fitMode, zoom, slotCount = 1, stageSize = null, webtoon = false }) {
-  const { baseSrc, targetSrc, fallbackSrc } = resolveMediaSources(page, { preferOriginal: false });
-  const [src, setSrc] = useState(targetSrc || baseSrc);
-  const [loaded, setLoaded] = useState(false);
-  const [naturalDims, setNaturalDims] = useState(() => ({
-    w: Number(page?.width) || 0,
-    h: Number(page?.height) || 0,
-  }));
-
-  useEffect(() => {
-    setSrc(targetSrc || baseSrc);
-    setLoaded(false);
-    setNaturalDims({
-      w: Number(page?.width) || 0,
-      h: Number(page?.height) || 0,
-    });
-  }, [page?.id, page?.width, page?.height, targetSrc, baseSrc]);
+  // Each page is keyed by ID. A cached image can finish before the first effect runs.
+  const [failed, setFailed] = useState([]);
+  const [image, setImage] = useState(null);
+  const { src, ready, placeholder } = readerPageSources(page, failed, image?.src);
+  const naturalWidth = (ready && image.width) || Number(page?.width) || 0;
+  const naturalHeight = (ready && image.height) || Number(page?.height) || 0;
 
   const frameStyle = useMemo(() => {
     if (webtoon) return undefined;
     const dims = computeReaderPageDimensions({
       stageWidth: stageSize?.width,
       stageHeight: stageSize?.height,
-      naturalWidth: naturalDims.w,
-      naturalHeight: naturalDims.h,
+      naturalWidth,
+      naturalHeight,
       fitMode,
       zoom,
       slotCount,
@@ -78,43 +68,39 @@ function ReaderPageImage({ page, label, fitMode, zoom, slotCount = 1, stageSize 
       width: `${dims.width}px`,
       height: `${dims.height}px`,
     };
-  }, [webtoon, stageSize?.width, stageSize?.height, naturalDims.w, naturalDims.h, fitMode, zoom, slotCount]);
+  }, [webtoon, stageSize?.width, stageSize?.height, naturalWidth, naturalHeight, fitMode, zoom, slotCount]);
 
   return (
     <div
       className={`manga-page-frame fit-${fitMode} ${webtoon ? 'is-webtoon-frame' : 'is-paged-frame'}`}
       style={frameStyle}
     >
-      {!loaded && baseSrc && baseSrc !== src && (
+      {placeholder && (
         <img
-          src={baseSrc}
+          src={placeholder}
           alt=""
           aria-hidden="true"
           className="manga-page-img is-placeholder"
         />
       )}
-      <img
+      {src ? <img
+        key={src}
         src={src}
         alt={`${label} · ${page?.params?.prompt || page?.filename || '漫画页面'}`}
-        className={`manga-page-img ${loaded ? 'is-ready' : ''}`}
+        className={`manga-page-img ${ready ? 'is-ready' : ''}`}
         width={page?.width || undefined}
         height={page?.height || undefined}
         loading={webtoon ? 'lazy' : 'eager'}
         draggable={false}
-        onLoad={e => {
-          setLoaded(true);
-          const nw = e.currentTarget?.naturalWidth || 0;
-          const nh = e.currentTarget?.naturalHeight || 0;
-          if (nw > 0 && nh > 0) {
-            setNaturalDims(prev => (prev.w === nw && prev.h === nh ? prev : { w: nw, h: nh }));
-          }
-        }}
-        onError={() => {
-          if (fallbackSrc && src !== fallbackSrc) setSrc(fallbackSrc);
-          else if (baseSrc && src !== baseSrc) setSrc(baseSrc);
-          setLoaded(true);
-        }}
-      />
+        onLoad={e => setImage({ src, width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
+        onError={() => setFailed(previous => [...previous, src])}
+      /> : (
+        <button type="button" className="manga-hud-btn"
+          onPointerDown={e => e.stopPropagation()}
+          onClick={() => { setImage(null); setFailed([]); }}>
+          <RotateCcw size={16} />重新加载此页
+        </button>
+      )}
     </div>
   );
 }

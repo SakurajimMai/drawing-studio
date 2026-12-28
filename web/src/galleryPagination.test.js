@@ -6,8 +6,24 @@ import {
   projectLabel,
   formatBytes,
   resolveMediaSources,
+  readerPageSources,
   UNASSIGNED_PROJECT,
 } from './galleryPagination.js';
+
+test('cached reader pages keep the preview ready even after metadata arrives', () => {
+  const page = { id: 'p1', preview_url: 'p', thumbnail_url: 't', url: 'o' };
+  assert.deepEqual(readerPageSources(page, [], null), { src: 'p', ready: false, placeholder: 't' });
+  assert.deepEqual(readerPageSources({ ...page, width: 1200 }, [], 'p'), { src: 'p', ready: true, placeholder: '' });
+  assert.equal(readerPageSources({ ...page, preview_url: 'p2' }, [], 'p').ready, false);
+});
+
+test('reader tries each distinct image source once and stops on total failure', () => {
+  const page = { id: 'p1', preview_url: 'p', thumbnail_url: 't', url: 'o' };
+  assert.equal(readerPageSources(page, ['p']).src, 'o');
+  assert.deepEqual(readerPageSources(page, ['p', 'o']), { src: 't', ready: false, placeholder: '' });
+  assert.equal(readerPageSources(page, ['p', 'o', 't']).src, undefined);
+  assert.equal(readerPageSources({ ...page, url: 'p' }, ['p', 't']).src, undefined);
+});
 
 test('buildPageNumbers renders compact ranges with ellipsis', () => {
   assert.deepEqual(buildPageNumbers(1, 1), [1]);
