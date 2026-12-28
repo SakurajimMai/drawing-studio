@@ -879,11 +879,7 @@ function OAuthAccountCard({
     setError('');
     let clipText = '';
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-        clipText = await navigator.clipboard.readText();
-      } else {
-        clipText = await readFromClipboard();
-      }
+      clipText = await readFromClipboard();
     } catch (err) {
       const msg =
         err?.code === 'clipboard_unavailable'
@@ -892,6 +888,7 @@ function OAuthAccountCard({
       setError(msg);
       setNotice?.(msg);
       pasteInputRef.current?.focus();
+      pasteInputRef.current?.select();
       return;
     }
     const parsed = extractClipboardAuthInput(clipText);
@@ -899,6 +896,7 @@ function OAuthAccountCard({
       setError(parsed.reason);
       setNotice?.(parsed.reason);
       pasteInputRef.current?.focus();
+      pasteInputRef.current?.select();
       return;
     }
     setCodeOrUrl(parsed.value);

@@ -4,7 +4,8 @@ import {
   ThumbsUp, Star, Trash2, RefreshCw, ChevronLeft, ChevronRight, ShieldAlert, ClipboardPaste,
 } from 'lucide-react';
 import { api, post } from '../api';
-import { Button, Field, NumberField, Empty, ErrorBox, formatSize, words, copyWithFeedback, useCopyFeedback, readFromClipboard } from '../ui';
+import { Button, Field, NumberField, Empty, ErrorBox, formatSize, words, copyWithFeedback, useCopyFeedback } from '../ui';
+import { pasteInto } from '../clipboard';
 import {
   CIVITAI_MODEL_TYPES,
   CIVITAI_BASE_MODELS,
@@ -334,6 +335,8 @@ export default function CivitaiPanel({ jobs = [], models = [],
 
   // Resolve state
   const [resolveInput, setResolveInput] = useState(initialInput || '');
+  const resolveField = useRef(null);
+  const [pasteHint, setPasteHint] = useState('');
   const [resolving, setResolving] = useState(false);
   const [resolveError, setResolveError] = useState('');
   const [resolvedModel, setResolvedModel] = useState(null);
@@ -742,19 +745,15 @@ export default function CivitaiPanel({ jobs = [], models = [],
               <div className="civitai-resolve-row">
                 <input
                   type="text"
+                  ref={resolveField}
                   value={resolveInput}
-                  onChange={e => setResolveInput(e.target.value)}
+                  onChange={e => { setResolveInput(e.target.value); setPasteHint(''); }}
                   placeholder="https://civitai.com/models/2543841 或 3430983 或 urn:air:..."
                 />
                 <Button
                   title="从剪贴板粘贴"
                   onClick={async () => {
-                    try {
-                      const txt = await readFromClipboard();
-                      if (txt) setResolveInput(txt.trim());
-                    } catch {
-                      setNotice?.('浏览器未授权剪贴板读取，请直接长按/Ctrl+V 粘贴');
-                    }
+                    setPasteHint(await pasteInto(resolveField.current, text => setResolveInput(text.trim())));
                   }}
                 >
                   <ClipboardPaste size={15} />
@@ -767,6 +766,7 @@ export default function CivitaiPanel({ jobs = [], models = [],
               </div>
             </Field>
 
+            {pasteHint && <small role="status">{pasteHint}</small>}
             {inputHint.kind !== 'empty' && (
               <div className="row wrap" style={{ gap: '6px' }}>
                 <span className={`pill ${inputHint.valid ? 'tone-info' : 'tone-warn'}`}>

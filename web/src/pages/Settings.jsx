@@ -1,40 +1,17 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Sun, Moon, Monitor, Plus, Trash2, Copy, Check, Terminal } from 'lucide-react';
-import { api, list, post, patch, remove, enc } from '../api';
-import { Modal, Button, IconButton, Field, NumberField, Fold, ErrorBox, copyToClipboard, copyWithFeedback, useCopyFeedback } from '../ui';
+import React, { useState } from 'react';
+import { Sun, Moon, Monitor } from 'lucide-react';
+import { post, patch } from '../api';
+import { Modal, Button, Field, NumberField, Fold, ErrorBox, copyToClipboard } from '../ui';
 import OAuthPanel from '../components/OAuthPanel';
 import { formatBytes } from '../galleryPagination';
-import { buildCivitaiApiSnippets } from '../civitaiHelpers';
-
-const API_SNIPPET_SCENARIOS = [
-  ['pull', '拉取 Civitai LoRA', 'POST /api/civitai/pull'],
-  ['generate_v1', 'OpenAI 生图 + LoRA', 'POST /v1/images/generations'],
-  ['generate_tasks', '原生任务 + LoRA', 'POST /api/tasks'],
-];
+import AgentAccess from '../components/AgentAccess';
 
 export default function SettingsPanel({ settings, theme, setTheme, onClose, refresh, setNotice, initialError }) {
   const [draft, setDraft] = useState({ ...settings });
-  const [keys, setKeys] = useState([]);
-  const [newKey, setNewKey] = useState('');
-  const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [requests, setRequests] = useState(null);
-  const [snippetTab, setSnippetTab] = useState('pull');
-  const [snippetLang, setSnippetLang] = useState('curl');
-  const [copiedSnippet, flashCopiedSnippet] = useCopyFeedback(1600);
 
   const set = (k, v) => setDraft(d => ({ ...d, [k]: v }));
-  const load = async () => {
-    try {
-      setKeys(list(await api('/api/keys')));
-    } catch (e) {
-      setError(e.message);
-    }
-  };
-  useEffect(() => {
-    load();
-  }, []);
 
   const act = async fn => {
     setBusy(true);
@@ -49,21 +26,6 @@ export default function SettingsPanel({ settings, theme, setTheme, onClose, refr
   };
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8000';
-  const snippets = useMemo(
-    () => buildCivitaiApiSnippets({ origin, apiKey: newKey || 'ds-your-api-key' }),
-    [origin, newKey],
-  );
-  const activeCode = snippets[snippetTab]?.[snippetLang] || '';
-
-  const copyActiveSnippet = () =>
-    copyWithFeedback(activeCode, {
-      copiedKey: `${snippetTab}:${snippetLang}`,
-      flashCopied: flashCopiedSnippet,
-      setNotice,
-      successMsg: 'API 示例命令已复制',
-      fallbackMsg: '浏览器未授权剪贴板，请手动选中复制',
-    });
-
   const androidBridge = typeof window !== 'undefined' ? window.DrawingStudioAndroid : null;
   const androidMode = androidBridge?.getMode?.() === 'embedded' ? '内置全栈模式（手机独立运行）' : '远程服务器模式';
 
@@ -88,7 +50,7 @@ export default function SettingsPanel({ settings, theme, setTheme, onClose, refr
                     }
                     try {
                       await copyToClipboard(pw);
-                      setNotice?.(`已复制本机初始密码：${pw}`);
+                      setNotice?.('已复制本机初始密码');
                     } catch {
                       setNotice?.(`本机初始密码：${pw}`);
                     }
@@ -222,181 +184,8 @@ export default function SettingsPanel({ settings, theme, setTheme, onClose, refr
           {busy ? '正在保存…' : '保存设置'}
         </Button>
 
-        <Fold title="API 密钥">
-          <div className="agent-guide-box">
-            <strong>本地 Coding Agent / API 快速接入</strong>
-            <p className="muted small">
-              在此创建 <code>ds-...</code> 密钥后，可提供给 Antigravity / Claude Code 等本地 Coding Agent 通过本机端口直接拉取 Civitai LoRA、调图、改词或批量抽卡（与网页端共享队列与图库，生成期间右上/右下角会显示全局悬浮进度）：
-            </p>
-            <div className="muted small">
-              • OpenAI 兼容生图 / LLM：<code>{origin}/v1</code>
-              <br />
-              • 原生异步工作流队列：<code>{origin}/api/tasks</code>
-              <br />
-              • Civitai LoRA 远程拉取：<code>{origin}/api/civitai/pull</code>
-              <br />
-              • Bearer 请求头：<code>Authorization: Bearer ds-...</code>
-            </div>
-            <div className="row wrap" style={{ gap: '8px' }}>
-              <Button
-                className="mini-btn"
-                onClick={() =>
-                  act(async () => {
-                    const guide = [
-                      `Drawing Studio Base URL: ${origin}`,
-                      `OpenAI Base URL (/v1): ${origin}/v1`,
-                      `Native Tasks API: POST ${origin}/api/tasks`,
-                      `Civitai Pull API: POST ${origin}/api/civitai/pull`,
-                      `Auth Header: Authorization: Bearer ${newKey || 'ds-your-api-key'}`,
-                    ].join('\n');
-                    await copyToClipboard(guide);
-                    setNotice('已复制 Agent 接入配置说明');
-                  })
-                }
-              >
-                <Copy size={13} />
-                复制 Agent 接入说明
-              </Button>
-            </div>
-          </div>
-
-          <div className="api-snippets-panel stack" style={{ gap: '8px' }}>
-            <div className="row between wrap" style={{ gap: '8px' }}>
-              <span className="row" style={{ gap: '6px' }}>
-                <Terminal size={14} aria-hidden="true" />
-                <strong className="small">交互式 API 调用示例（Civitai 拉取 & LoRA 生图）</strong>
-              </span>
-              <div className="api-lang-toggle" role="tablist" aria-label="示例代码语言">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={snippetLang === 'curl'}
-                  className={snippetLang === 'curl' ? 'active' : ''}
-                  onClick={() => setSnippetLang('curl')}
-                >
-                  cURL
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={snippetLang === 'python'}
-                  className={snippetLang === 'python' ? 'active' : ''}
-                  onClick={() => setSnippetLang('python')}
-                >
-                  Python
-                </button>
-              </div>
-            </div>
-
-            <div className="chips scroll" role="tablist" aria-label="API 示例场景">
-              {API_SNIPPET_SCENARIOS.map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={snippetTab === id}
-                  className={snippetTab === id ? 'selected' : ''}
-                  onClick={() => setSnippetTab(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="api-snippet-box">
-              <div className="api-snippet-head">
-                <code className="muted small">
-                  {API_SNIPPET_SCENARIOS.find(([id]) => id === snippetTab)?.[2]}
-                </code>
-                <Button className="mini-btn" onClick={copyActiveSnippet}>
-                  {copiedSnippet === `${snippetTab}:${snippetLang}` ? <Check size={13} /> : <Copy size={13} />}
-                  {copiedSnippet === `${snippetTab}:${snippetLang}` ? '已复制' : '一键复制'}
-                </Button>
-              </div>
-              <pre className="api-snippet-pre"><code>{activeCode}</code></pre>
-            </div>
-
-            <p className="muted small" style={{ margin: 0 }}>
-              提示：<code>loras</code> 支持简写 <code>"my_lora.safetensors:0.8"</code>、<code>"&lt;lora:name:0.8&gt;"</code> 或直接传 <code>{`{"civitai_version_id": 3430983, "weight": 0.8}`}</code>；开启 <code>"auto_trigger_words": true</code> 时后端会自动补全已记录的触发词。
-            </p>
-          </div>
-
-          <div className="input-action">
-            <input placeholder="密钥名称" aria-label="密钥名称" value={name} onChange={e => setName(e.target.value)} />
-            <Button
-              disabled={busy}
-              onClick={() =>
-                act(async () => {
-                  const value = await post('/api/keys', { name });
-                  const token = value.key || value.token || value.api_key;
-                  if (!token) throw new Error('密钥已创建，但响应中未包含可复制的密钥，请检查后端返回字段。');
-                  setNewKey(token);
-                  setName('');
-                  await load();
-                })
-              }
-            >
-              <Plus size={15} />
-              创建
-            </Button>
-          </div>
-
-          {newKey && (
-            <div className="key-reveal">
-              <small>仅本次显示，请立即复制（上方示例已自动替换为该密钥）。</small>
-              <code>{newKey}</code>
-              <Button
-                onClick={() =>
-                  act(async () => {
-                    await copyToClipboard(newKey);
-                    setNotice('密钥已复制');
-                  })
-                }
-              >
-                <Copy size={15} />
-                复制密钥
-              </Button>
-            </div>
-          )}
-
-          <div className="key-list">
-            {keys
-              .filter(k => !k.revoked)
-              .map(k => (
-                <div className="row between" key={k.id}>
-                  <span>
-                    <strong>{k.name || '未命名密钥'}</strong>
-                    <small>{k.prefix || k.id?.slice(0, 12)}</small>
-                  </span>
-                  <IconButton
-                    icon={Trash2}
-                    label="撤销 API 密钥"
-                    onClick={() => {
-                      if (confirm('撤销后使用该密钥的调用会立即失效，确定？')) {
-                        act(async () => {
-                          await remove(`/api/keys/${enc(k.id)}`);
-                          await load();
-                        });
-                      }
-                    }}
-                  />
-                </div>
-              ))}
-            {!keys.length && <p className="muted">尚未创建密钥。</p>}
-          </div>
-
-          <Button onClick={() => act(async () => setRequests(list(await api('/api/requests'))))}>查看请求日志</Button>
-          {requests && (
-            <div className="logs">
-              {requests.length
-                ? requests.slice(0, 30).map((r, i) => (
-                    <div key={i}>
-                      {r.path} · HTTP {r.status} · {r.duration}s
-                    </div>
-                  ))
-                : '暂无 API 请求记录'}
-            </div>
-          )}
+        <Fold title="API 密钥与 MCP" memory="API 密钥">
+          <AgentAccess title="本地 Coding Agent / API / MCP 快速接入" available={settings.mcp_available} setNotice={setNotice} />
         </Fold>
 
         <Fold title="管理员密码">

@@ -237,6 +237,24 @@ flowchart LR
 
 ## API 与 CLI 使用示例
 
+### MCP 接入
+
+标准 Docker 镜像和安装了 `requirements.txt` 的 Python 3.11+ 服务在 `/mcp` 提供 Streamable HTTP。MCP、原生 API 和 OpenAI 兼容 API 共用 `ds-` 密钥，撤销后下一次请求即失效。Android 内置后端和 Termux 的精简依赖不包含 MCP 服务端。
+
+1. 打开 **设置 → API 密钥与 MCP**，创建密钥或粘贴已有密钥。已保存的密钥只显示前缀，页面关闭后无法再取回原文。
+2. 选择客户端，点击 **测试连接**。测试只做握手和工具发现，不申请 GPU。正式地址由当前站点生成，反向代理需要转发 `/mcp` 并保留原始主机名与协议。
+3. 复制配置。通用 JSON、Claude Code 和 VS Code 的带密钥配置需要妥善保管，避免提交到仓库。Codex 配置从环境变量 `DRAWING_API_KEY` 读取同一把密钥。
+
+只在同机使用时可以采用下面的本地地址。跨网络接入请使用 HTTPS 或受保护的本地隧道。密钥只通过 `Authorization: Bearer` 请求头传入。
+
+```toml
+[mcp_servers.drawing-studio]
+url = "http://127.0.0.1:8790/mcp"
+bearer_token_env_var = "DRAWING_API_KEY"
+```
+
+可以用「查看绘图服务状态并列出工作流」试连。使用 `create_comic` 只保存草稿，`edit_comic_panel` 可绑定图库原图或修改对白，页和格从 1 开始编号。确认后调用 `start_comic`，缺图的格子会提交 GPU 任务。下载 LoRA、提交绘图和制作漫画前请核对存储和算力用量。
+
 ### 1. OpenAI SDK 调用 LLM Studio（支持 `/v1/chat/completions` 与 `/v1/responses`）
 
 ```python

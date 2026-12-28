@@ -19,6 +19,7 @@ from .creative_studio import create_creative_studio_router as _create_creative_s
 from .database import Database
 from .extensions import ExtensionManager
 from .gallery import Gallery, normalize_project_name, record_project
+from .mcp_gateway import MCP_PATHS, mcp_lifespan, mcp_endpoint
 from .routers import include_domain_routers
 from .routers.auth_settings import PRIVATE_FIELDS, WRITABLE_SETTINGS_FIELDS, events
 from .routers.models_routes import sync_model
@@ -288,7 +289,8 @@ async def lifespan(app: FastAPI):
     await tasks.start()
     comic_runs.restore()
     watchdog = spawn(idle_watchdog())
-    yield
+    async with mcp_lifespan(app):
+        yield
     if ext_manager is not None:
         await ext_manager.shutdown()
     watchdog.cancel()
@@ -324,6 +326,7 @@ ext_manager = ExtensionManager(
 
 @app.middleware('http')
 async def authenticate(request: Request, call_next):
+    is_mcp = request.url.path in MCP_PATHS
     protected = request.url.path.startswith(('/api/', '/v1/', '/comfy/'))
     public_paths = {
         '/api/auth/login',
@@ -332,14 +335,20 @@ async def authenticate(request: Request, call_next):
         '/api/oauth/colab/callback',
         '/api/oauth/drive/callback',
     }
-    if protected and request.url.path not in public_paths:
+    if is_mcp:
+        try:
+            request.state.identity = auth.check_key(request)
+        except HTTPException:
+            return JSONResponse({'detail': '请提供有效的 API 密钥'}, status_code=401,
+                                headers={'WWW-Authenticate': 'Bearer realm="Drawing Studio"'})
+    elif protected and request.url.path not in public_paths:
         try:
             request.state.identity = auth.check(request)
         except HTTPException as exc:
             return JSONResponse({'detail': exc.detail}, status_code=exc.status_code, headers=getattr(exc, 'headers', None))
     started = time.monotonic()
     response = await call_next(request)
-    if request.url.path.startswith(('/v1/', '/api/llm/v1/')):
+    if is_mcp or request.url.path.startswith(('/v1/', '/api/llm/v1/')):
         db.save('requests', {
             'path': request.url.path,
             'status': response.status_code,
@@ -369,6 +378,8 @@ app.include_router(_create_creative_studio_router(
     get_llm_runtime=lambda: llm_runtime, get_data_dir=lambda: DATA,
 ))
 include_domain_routers(app)
+for mcp_path in MCP_PATHS:
+    app.router.add_route(mcp_path, mcp_endpoint, methods=['GET', 'POST', 'DELETE'])
 
 DIST = Path(os.environ.get('DRAWING_WEB_DIST', str(ROOT / 'web' / 'dist')))
 if DIST.is_dir():

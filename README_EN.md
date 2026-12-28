@@ -237,6 +237,24 @@ flowchart LR
 
 ## API & CLI Examples
 
+### Connect an MCP client
+
+The standard Docker image and Python 3.11+ installations using `requirements.txt` serve Streamable HTTP at `/mcp`. MCP, REST and the OpenAI-compatible API share the same `ds-` key. Revocation takes effect on the next request. The embedded Android and Termux dependency sets omit the MCP server.
+
+1. In **Settings → API keys and MCP**, create a key or paste an existing one. Saved keys display only their prefix. Store a newly issued key before closing the dialog.
+2. Select a client and test the connection. The test negotiates the protocol and lists tools without starting a GPU. The URL uses the current origin. Reverse proxies must forward `/mcp` and preserve the original host and scheme.
+3. Copy the configuration. Keep JSON files containing keys out of version control. Codex reads the same key from the `DRAWING_API_KEY` environment variable.
+
+Use this example for a local server. Use HTTPS or a protected tunnel for a remote server. Send the key only in the `Authorization: Bearer` header.
+
+```toml
+[mcp_servers.drawing-studio]
+url = "http://127.0.0.1:8790/mcp"
+bearer_token_env_var = "DRAWING_API_KEY"
+```
+
+Try asking the client to check the drawing runtime and list workflows. `create_comic` saves a draft. Use `edit_comic_panel` to bind existing artwork or edit dialogue with one-based page and panel numbers. `start_comic` queues GPU tasks for any missing artwork. Check storage and compute costs before requesting downloads or production.
+
 ### 1. OpenAI SDK — LLM Studio (`/v1/chat/completions` & `/v1/responses`)
 
 ```python

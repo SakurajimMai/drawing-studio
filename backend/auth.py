@@ -151,9 +151,13 @@ class Auth:
         session = request.cookies.get('drawing_session', '')
         if session and self.sessions.get(digest(session), 0) > time.time():
             return 'session'
+        return self.check_key(request)
+
+    def check_key(self, request):
         header = request.headers.get('authorization', '')
-        if header.startswith('Bearer '):
-            token_hash = digest(header[7:])
+        scheme, _, token = header.partition(' ')
+        if scheme.lower() == 'bearer' and token:
+            token_hash = digest(token)
             for key in self.db.list('keys'):
                 if not key.get('revoked') and hmac.compare_digest(key.get('hash', ''), token_hash):
                     return key['id']

@@ -175,6 +175,7 @@ async def get_settings():
     tok_status = get_integrations_status(m.drive, m.settings)
     result['civitai_configured'] = tok_status['civitai_configured']
     result['hf_configured'] = tok_status['hf_configured']
+    result['mcp_available'] = getattr(m.app.state, 'mcp_manager', None) is not None
     return result
 
 

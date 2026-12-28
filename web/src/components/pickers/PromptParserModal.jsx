@@ -2,7 +2,8 @@ import React, { useState, useMemo, useRef } from 'react';
 import {
   Play, SlidersHorizontal, Shuffle, RotateCcw, ChevronDown, Trash2, CheckSquare,
 } from 'lucide-react';
-import { Modal, Button, IconButton, Field, NumberField, ErrorBox, readFromClipboard } from '../../ui';
+import { Modal, Button, IconButton, Field, NumberField, ErrorBox } from '../../ui';
+import { pasteInto } from '../../clipboard';
 import { parseMultiPrompts, containsMixedPrompt } from '../../promptParser';
 import {
   SAMPLER_OPTIONS,
@@ -106,19 +107,7 @@ export function PromptParserModal({
   };
 
   const handlePaste = async () => {
-    setClipboardHint('');
-    try {
-      const text = await readFromClipboard();
-      if (text) {
-        handleRawChange(text);
-      } else {
-        rawRef.current?.focus({ preventScroll: true });
-        setClipboardHint('剪贴板为空，可直接长按输入框粘贴');
-      }
-    } catch {
-      rawRef.current?.focus({ preventScroll: true });
-      setClipboardHint('浏览器限制读取剪贴板，请长按输入框粘贴');
-    }
+    setClipboardHint(await pasteInto(rawRef.current, handleRawChange));
   };
 
   const handleSelectAllRaw = () => {

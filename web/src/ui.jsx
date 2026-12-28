@@ -2,6 +2,8 @@ import React, { useEffect, useId, useRef } from 'react';
 import { X, ImageIcon, AlertCircle, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { buildPageNumbers } from './galleryPagination.js';
 import { formatRetainedSyncProgress } from './taskData.js';
+import { copyToClipboard } from './clipboard.js';
+export { copyToClipboard, readFromClipboard } from './clipboard.js';
 
 export function Button({ children, primary = false, className = '', ...props }) {
   return (
@@ -474,22 +476,6 @@ export function loadStoredJson(key, fallback) {
   } catch {
     return fallback;
   }
-}
-
-export async function copyToClipboard(text) {
-  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-    throw new Error('clipboard_unavailable');
-  }
-  await navigator.clipboard.writeText(String(text ?? ''));
-}
-
-export async function readFromClipboard() {
-  if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-    const err = new Error('clipboard_unavailable');
-    err.code = 'clipboard_unavailable';
-    throw err;
-  }
-  return String((await navigator.clipboard.readText()) ?? '');
 }
 
 export async function copyWithFeedback(
