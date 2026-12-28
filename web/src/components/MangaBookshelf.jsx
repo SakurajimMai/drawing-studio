@@ -1,12 +1,18 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  BookOpen, BookPlus, Download, FileArchive, FolderOpen, Heart,
-  Pencil, RefreshCw, Search, Sparkles, Trash2,
+  BookOpen, BookPlus, ChevronRight, Clock, Download, FileArchive, FolderOpen, Heart,
+  Layers, List, Pencil, RefreshCw, Search, Sparkles, Trash2,
 } from 'lucide-react';
 import { api, list, post, patch, remove, enc, download } from '../api';
-import { Button, IconButton, Field, Empty, ErrorBox, Modal } from '../ui';
+import { Button, IconButton, Field, ErrorBox, Modal } from '../ui';
 import OrderedAssetChecklist from './studio/OrderedAssetChecklist';
 import MangaReader from './MangaReader';
+import {
+  buildSeriesCollections,
+  readRichBookmarksForBook,
+  resolveBookSerializationStatus,
+  resolveSeriesGroupKey,
+} from '../workbenchHelpers';
 
 import {
   MAX_MANGA_PAGES,
@@ -49,14 +55,18 @@ export default function MangaBookshelf({
   const [kindFilter, setKindFilter] = useState('');
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [shelfView, setShelfView] = useState('');
+  const [collectionView, setCollectionView] = useState('books'); // 'books' | 'series'
+  const [seriesDrawerKey, setSeriesDrawerKey] = useState('');
   const [editorModal, setEditorModal] = useState(null); // null | { mode: 'create' | 'edit', book?: object }
   const [cbzModalOpen, setCbzModalOpen] = useState(false);
   const [readingBook, setReadingBook] = useState(null);
+  const [progressTick, setProgressTick] = useState(0);
   const [progressMap, setProgressMap] = useState(() => readMangaProgressMap());
   const seqRef = useRef(0);
 
   const refreshProgress = useCallback(() => {
     setProgressMap(readMangaProgressMap());
+    setProgressTick(t => t + 1);
   }, []);
 
   const loadBooks = useCallback(async () => {
@@ -111,23 +121,20 @@ export default function MangaBookshelf({
     };
   }, [active, loadBooks]);
 
-  const openBookReader = useCallback(
-    async bookOrId => {
-      try {
-        const id = typeof bookOrId === 'string' ? bookOrId : bookOrId?.id;
-        if (!id) return;
-        if (typeof bookOrId === 'object' && Array.isArray(bookOrId.pages) && String(id).startsWith('adhoc-')) {
-          setReadingBook(bookOrId);
-          return;
-        }
-        const full = await api(`/api/manga/${enc(id)}`);
-        setReadingBook(full);
-      } catch (e) {
-        setError(e.message);
+  const openBookReader = useCallback(async bookOrId => {
+    try {
+      const id = typeof bookOrId === 'string' ? bookOrId : bookOrId?.id;
+      if (!id) return;
+      if (typeof bookOrId === 'object' && Array.isArray(bookOrId.pages) && String(id).startsWith('adhoc-')) {
+        setReadingBook(bookOrId);
+        return;
       }
-    },
-    [],
-  );
+      const full = await api(`/api/manga/${enc(id)}`);
+      setReadingBook(full);
+    } catch (e) {
+      setError(e.message);
+    }
+  }, []);
 
   useEffect(() => {
     if (!pendingDraft) return;
@@ -210,13 +217,130 @@ export default function MangaBookshelf({
   };
 
   const orderedUncollectedPages = useMemo(() => sortMangaPages(uncollectedPages), [uncollectedPages]);
-  const progressFor = b => currentProgress(b, progressMap[b.id]);
+
+  const progressFor = useCallback(
+    b => {
+      if (!b?.id) return null;
+      const baseProg = currentProgress(b, progressMap[b.id]);
+      const rawRemote = b.progress || b.reading_state || null;
+      const rawLocal = progressMap[b.id] || null;
+      const latestRaw =
+        rawRemote && (!rawLocal || (Number(rawRemote.updatedAt) || 0) >= (Number(rawLocal.updatedAt) || 0))
+          ? rawRemote
+          : rawLocal;
+      const richBms = readRichBookmarksForBook(b);
+      if (!baseProg && !latestRaw && !richBms.length) return null;
+      const pageIndex =
+        typeof baseProg?.pageIndex === 'number'
+          ? baseProg.pageIndex
+          : typeof latestRaw?.pageIndex === 'number'
+            ? latestRaw.pageIndex
+            : Math.max(0, (Number(latestRaw?.current_page) || 1) - 1);
+      const currentPage = pageIndex + 1;
+      const scrollRatio = Number(latestRaw?.scroll_ratio ?? baseProg?.offset ?? latestRaw?.offset ?? 0) || 0;
+      const completed = Boolean(baseProg ? baseProg.completed : latestRaw?.completed);
+      const updatedAt = Number(latestRaw?.updatedAt || baseProg?.updatedAt || 0);
+      return {
+        ...(latestRaw || {}),
+        ...(baseProg || {}),
+        pageIndex,
+        currentPage,
+        scrollRatio,
+        offset: scrollRatio,
+        completed,
+        updatedAt,
+        richBookmarks: richBms,
+        bookmarksCount: Math.max(richBms.length, baseProg?.bookmarks?.length || 0),
+      };
+    },
+    [progressMap, progressTick],
+  );
+
   const series = [...new Set(books.map(b => b.series).filter(Boolean))];
-  const visibleBooks = shelfView === 'recent'
-    ? books.filter(progressFor).sort((a, b) => progressFor(b).updatedAt - progressFor(a).updatedAt)
-    : shelfView === 'marked' ? books.filter(b => progressFor(b)?.bookmarks?.length)
-    : shelfView === 'updates' ? books.filter(b => !progressFor(b)?.completed)
-    : shelfView ? books.filter(b => 'series:' + b.series === shelfView).sort(compareChapterOrder) : books;
+  const visibleBooks =
+    shelfView === 'recent'
+      ? books.filter(progressFor).sort((a, b) => (progressFor(b)?.updatedAt || 0) - (progressFor(a)?.updatedAt || 0))
+      : shelfView === 'marked'
+        ? books.filter(b => (progressFor(b)?.bookmarksCount || 0) > 0)
+        : shelfView === 'updates'
+          ? books.filter(b => !progressFor(b)?.completed)
+          : shelfView
+            ? books.filter(b => 'series:' + b.series === shelfView).sort(compareChapterOrder)
+            : books;
+
+  const allSeriesGroups = useMemo(
+    () => buildSeriesCollections(books, progressFor),
+    [books, progressFor],
+  );
+  const visibleSeriesGroups = useMemo(
+    () => buildSeriesCollections(visibleBooks, progressFor),
+    [visibleBooks, progressFor],
+  );
+  const groupByKey = useMemo(() => {
+    const m = new Map();
+    for (const g of allSeriesGroups) m.set(g.key, g);
+    return m;
+  }, [allSeriesGroups]);
+
+  const activeSeriesDrawerGroup = seriesDrawerKey ? groupByKey.get(seriesDrawerKey) || null : null;
+
+  // Continue Reading Strip candidates: books with reading progress (current_page > 1 or scroll_ratio > 0.02 or recently read)
+  const continueReadingItems = useMemo(() => {
+    const entries = [];
+    for (const book of books) {
+      if (!book?.page_count) continue;
+      const prog = progressFor(book);
+      if (!prog) continue;
+      const hasProgress =
+        prog.currentPage > 1 || prog.scrollRatio > 0.02 || prog.completed || prog.updatedAt > 0;
+      if (!hasProgress) continue;
+      const grp = groupByKey.get(resolveSeriesGroupKey(book));
+      let nextChapter = null;
+      if (grp && grp.chapters.length > 1) {
+        const idx = grp.chapters.findIndex(c => c.id === book.id);
+        if (idx !== -1 && idx + 1 < grp.chapters.length) {
+          nextChapter = grp.chapters[idx + 1];
+        }
+      }
+      const isWebtoonBook = book.reading_mode === 'webtoon' || book.kind === 'webtoon';
+      const pct = prog.completed
+        ? 100
+        : isWebtoonBook && book.page_count <= 1
+          ? Math.min(99, Math.max(2, Math.round(prog.scrollRatio * 100)))
+          : Math.min(
+              99,
+              Math.max(
+                4,
+                Math.round(
+                  ((prog.pageIndex + (isWebtoonBook ? prog.scrollRatio : 1)) / Math.max(1, book.page_count)) * 100,
+                ),
+              ),
+            );
+      const progressText = isWebtoonBook
+        ? prog.completed
+          ? '条漫已读完 · 100%'
+          : `条漫进度 ${pct}%${book.page_count > 1 ? ` (${formatPageNumber(prog.currentPage)}/${book.page_count})` : ''}`
+        : prog.completed
+          ? `已读完 · 共 ${book.page_count} 页`
+          : `已读 ${formatPageNumber(prog.currentPage)} / 共 ${book.page_count} 页`;
+
+      entries.push({
+        book,
+        prog,
+        pct,
+        progressText,
+        nextChapter,
+      });
+    }
+    entries.sort((a, b) => (b.prog.updatedAt || 0) - (a.prog.updatedAt || 0));
+    return entries.slice(0, 3);
+  }, [books, progressFor, groupByKey]);
+
+  const readingSeriesBooks = useMemo(() => {
+    if (!readingBook?.id || String(readingBook.id).startsWith('adhoc-')) return [];
+    const grp = groupByKey.get(resolveSeriesGroupKey(readingBook));
+    return grp ? grp.chapters : [readingBook];
+  }, [readingBook, groupByKey]);
 
   const handleQuickReadUncollected = () => {
     if (!orderedUncollectedPages.length) return;
@@ -356,6 +480,74 @@ export default function MangaBookshelf({
 
   return (
     <div className="stack">
+      {/* 继续阅读 (Continue Reading) Top Strip */}
+      {continueReadingItems.length > 0 && (
+        <section className="manga-continue-strip" aria-label="继续阅读">
+          <div className="manga-continue-head">
+            <span className="manga-continue-title">
+              <Clock size={15} />
+              <span>继续阅读</span>
+            </span>
+            <small className="muted">自动同步跨端阅读进度与书签</small>
+          </div>
+          <div className="manga-continue-cards">
+            {continueReadingItems.map(({ book, prog, pct, progressText, nextChapter }) => (
+              <div key={book.id} className="manga-continue-card">
+                <button
+                  type="button"
+                  className="manga-continue-thumb"
+                  onClick={() => openBookReader(book.id)}
+                  aria-label={`继续阅读《${book.title}》`}
+                >
+                  {book.cover_thumbnail_url || book.cover_preview_url ? (
+                    <img
+                      src={book.cover_thumbnail_url || book.cover_preview_url}
+                      alt={book.title}
+                      loading="lazy"
+                    />
+                  ) : (
+                    <BookOpen size={18} />
+                  )}
+                </button>
+                <div className="manga-continue-info">
+                  <div className="manga-continue-badges">
+                    {book.series && <span className="manga-vol-chip">{book.series}</span>}
+                    {book.chapter_label && <span className="manga-vol-chip">{book.chapter_label}</span>}
+                  </div>
+                  <strong className="manga-continue-name" title={book.title}>
+                    {book.title}
+                  </strong>
+                  <div className="manga-continue-prog-row">
+                    <div className={`manga-continue-bar ${prog.completed ? 'is-done' : ''}`} aria-hidden="true">
+                      <i style={{ width: `${pct}%` }} />
+                    </div>
+                    <span className="manga-continue-pct">{progressText}</span>
+                  </div>
+                </div>
+                <div className="manga-continue-ctas">
+                  {prog.completed && nextChapter ? (
+                    <>
+                      <Button className="mini-btn" onClick={() => openBookReader(book.id)}>
+                        重读本话
+                      </Button>
+                      <Button primary className="mini-btn" onClick={() => openBookReader(nextChapter.id)}>
+                        读下一话
+                        <ChevronRight size={13} />
+                      </Button>
+                    </>
+                  ) : (
+                    <Button primary className="mini-btn" onClick={() => openBookReader(book.id)}>
+                      <BookOpen size={13} />
+                      继续阅读
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Search & Primary Creation Actions */}
       <div className="toolbar">
         <div className="search">
@@ -377,6 +569,29 @@ export default function MangaBookshelf({
       </div>
 
       <div className="manga-toolbar-row">
+        <div className="manga-view-segment" role="tablist" aria-label="书架展示视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={collectionView === 'books'}
+            className={collectionView === 'books' ? 'active' : ''}
+            onClick={() => setCollectionView('books')}
+          >
+            <BookOpen size={14} />
+            <span>全部刊物</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={collectionView === 'series'}
+            className={collectionView === 'series' ? 'active' : ''}
+            onClick={() => setCollectionView('series')}
+          >
+            <Layers size={14} />
+            <span>系列合集 ({allSeriesGroups.length})</span>
+          </button>
+        </div>
+
         <div className="chips scroll" role="tablist" aria-label="刊物类型筛选">
           <button
             type="button"
@@ -387,7 +602,7 @@ export default function MangaBookshelf({
               setFavoriteOnly(false);
             }}
           >
-            全部刊物
+            全部类型
           </button>
           {MANGA_KINDS.map(([id, label]) => (
             <button
@@ -454,139 +669,378 @@ export default function MangaBookshelf({
             )}
           </div>
         </>
-      ) : (
+      ) : collectionView === 'series' ? (
         <>
-          <div className="manga-shelf-grid">
-          {!visibleBooks.length && <span className="muted">当前筛选没有匹配刊物</span>}
-          {visibleBooks.map(book => {
-            const prog = progressFor(book);
-            const progLabel = formatReadingProgressLabel(prog, book.page_count);
-            const progPct =
-              book.page_count > 0 && prog && typeof prog.pageIndex === 'number'
-                ? Math.min(100, Math.round(((prog.pageIndex + (book.reading_mode === 'webtoon' && !prog.completed ? prog.offset || 0 : 1)) / book.page_count) * 100))
-                : 0;
-            const isRtlBook = book.reading_mode === 'rtl';
-
-            return (
-              <article
-                key={book.id}
-                className={`manga-book-card kind-${book.kind} ${isRtlBook ? 'spine-right' : 'spine-left'}`}
-              >
-                <div className="manga-cover-wrap">
-                  <button
-                    type="button"
-                    className="manga-cover-btn"
-                    disabled={!book.page_count}
-                    onClick={() => openBookReader(book.id)}
-                    aria-label={`阅读《${book.title}》`}
-                  >
-                    {book.cover_thumbnail_url || book.cover_preview_url ? (
-                      <img
-                        src={book.cover_thumbnail_url || book.cover_preview_url}
-                        alt={`${book.title} 封面`}
-                        loading="lazy"
-                      />
-                    ) : (
-                      <div className="manga-cover-fallback">
-                        <BookOpen size={28} />
-                        <span>{!book.page_count && book.missing_page_count > 0 ? '原图已移除' : mangaKindLabel(book.kind)}</span>
-                      </div>
-                    )}
-                    <span className="manga-spine-crease" aria-hidden="true" />
-                  </button>
-
-                  <div className="manga-cover-top">
-                    <span className={`manga-badge-kind is-${book.kind}`}>
-                      {mangaKindLabel(book.kind)} · {readingModeBadge(book.reading_mode)}
-                    </span>
+          <div className="manga-series-grid">
+            {!visibleSeriesGroups.length && <span className="muted">当前筛选没有匹配系列</span>}
+            {visibleSeriesGroups.map(group => {
+              const isDone = group.serializationStatus === 'completed';
+              const targetProg = group.activeChapter ? progressFor(group.activeChapter) : null;
+              return (
+                <article key={group.key} className="manga-series-card">
+                  <div className="manga-series-top">
                     <button
                       type="button"
-                      className={`manga-fav-btn ${book.favorite ? 'filled' : ''}`}
-                      aria-label={book.favorite ? '取消收藏刊物' : '收藏刊物'}
-                      onClick={() => handleToggleFavorite(book)}
+                      className="manga-series-stack-cover"
+                      onClick={() => setSeriesDrawerKey(group.key)}
+                      aria-label={`打开《${group.name}》章节目录`}
                     >
-                      <Heart size={15} />
-                    </button>
-                  </div>
-
-                  <div className="manga-cover-bottom">
-                    <span className="manga-page-pill">{book.page_count} 页</span>
-                  </div>
-
-                  {progPct > 0 && (
-                    <div className="manga-cover-progress" aria-hidden="true">
-                      <i style={{ width: `${progPct}%` }} />
-                    </div>
-                  )}
-                </div>
-
-                <div className="manga-book-body">
-                  <div className="manga-book-meta-top">
-                    {book.chapter_label && book.chapter_label !== mangaKindLabel(book.kind) && (
-                      <span className="manga-vol-chip">{book.chapter_label}</span>
-                    )}
-                    {book.series && <button className="shelf-series truncate" onClick={() => setShelfView('series:' + book.series)}>{book.series}</button>}
-                  </div>
-                  <h3 className="manga-book-title" title={book.title}>
-                    {book.title}
-                  </h3>
-                  {bookWarnings(book) && <small className="book-alert">{bookWarnings(book)}</small>}
-                  <small className="muted">{book.publication === 'complete' ? '已完结' : '连载中'}
-                    {prog && book.page_count > prog.totalPages && <strong className="shelf-update"> · 新增 {book.page_count - prog.totalPages} 页</strong>}
-                    {!!prog?.bookmarks?.length && ` · ${prog.bookmarks.length} 个书签`}
-                  </small>
-                  <div className="manga-book-sub muted small">
-                    {(() => {
-                      const subMeta =
-                        book.author ||
-                        (book.project && book.project !== book.title && book.project !== book.series
-                          ? book.project
-                          : '');
-                      return subMeta ? (
-                        <>
-                          <span className="truncate">{subMeta}</span>
-                          <span>· {progLabel}</span>
-                        </>
+                      {group.coverUrl ? (
+                        <img src={group.coverUrl} alt={group.name} loading="lazy" />
                       ) : (
-                        <span>{progLabel}</span>
-                      );
-                    })()}
+                        <div className="manga-cover-fallback">
+                          <Layers size={22} />
+                        </div>
+                      )}
+                    </button>
+                    <div className="manga-series-meta">
+                      <div className="row wrap" style={{ gap: '6px' }}>
+                        <span className={`manga-serial-badge ${isDone ? 'is-completed' : 'is-ongoing'}`}>
+                          {isDone ? '已完结' : '连载中'}
+                        </span>
+                        <span className={`manga-unread-pill ${group.unreadChapters === 0 ? 'all-read' : ''}`}>
+                          {group.unreadChapters === 0 ? '全部已读' : `未读 ${group.unreadChapters} 话`}
+                        </span>
+                      </div>
+                      <h3 className="manga-series-title" title={group.name}>
+                        {group.name}
+                      </h3>
+                      <div className="manga-series-stats">
+                        <span>共 {group.totalChapters} 话</span>
+                        <span>· {mangaKindLabel(group.kind)}</span>
+                        {group.author && <span className="truncate">· {group.author}</span>}
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="manga-book-actions">
+                  <div className="manga-series-preview-chapters">
+                    {group.chapters.slice(0, 4).map((ch, idx) => {
+                      const chP = progressFor(ch);
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          className={`manga-chapter-mini-pill ${chP?.completed ? 'is-read' : ''}`}
+                          onClick={() => openBookReader(ch.id)}
+                          title={ch.title}
+                        >
+                          <span>{ch.chapter_label || `第${idx + 1}话`}</span>
+                        </button>
+                      );
+                    })}
+                    {group.chapters.length > 4 && (
+                      <button
+                        type="button"
+                        className="manga-chapter-mini-pill"
+                        onClick={() => setSeriesDrawerKey(group.key)}
+                      >
+                        +{group.chapters.length - 4} 话…
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="manga-series-actions">
                     <Button
                       primary
-                      className="manga-read-btn"
-                      disabled={!book.page_count}
-                      onClick={() => openBookReader(book.id)}
+                      disabled={!group.activeChapter?.page_count}
+                      onClick={() => group.activeChapter && openBookReader(group.activeChapter.id)}
                     >
                       <BookOpen size={14} />
-                      {prog && !prog.completed && (prog.pageIndex > 0 || prog.offset > 0) ? '继续阅读' : '阅读'}
+                      {targetProg && !targetProg.completed && (targetProg.currentPage > 1 || targetProg.scrollRatio > 0.02)
+                        ? `继续读 ${group.activeChapter.chapter_label || '当前话'}`
+                        : `阅读 ${group.activeChapter?.chapter_label || '第1话'}`}
                     </Button>
-                    <IconButton
-                      icon={Pencil}
-                      label="编辑章节信息与页序"
-                      onClick={() => setEditorModal({ mode: 'edit', book })}
-                    />
-                    <IconButton
-                      icon={Download}
-                      label="下载标准 .CBZ 漫画包"
-                      disabled={!book.page_count}
-                      onClick={() => handleDownloadCbz(book)}
-                    />
-                    <IconButton
-                      icon={Trash2}
-                      label="移出漫画书架"
-                      onClick={() => handleDeleteBook(book)}
-                    />
+                    <Button onClick={() => setSeriesDrawerKey(group.key)}>
+                      <List size={14} />
+                      目录 ({group.totalChapters}话)
+                    </Button>
                   </div>
-                </div>
-              </article>
-            );
-          })}
+                </article>
+              );
+            })}
           </div>
           {discoverySection}
         </>
+      ) : (
+        <>
+          <div className="manga-shelf-grid">
+            {!visibleBooks.length && <span className="muted">当前筛选没有匹配刊物</span>}
+            {visibleBooks.map(book => {
+              const prog = progressFor(book);
+              const isWebtoonBook = book.reading_mode === 'webtoon' || book.kind === 'webtoon';
+              const progLabel =
+                isWebtoonBook && book.page_count <= 1 && prog
+                  ? prog.completed
+                    ? '已读完 · 条漫'
+                    : prog.scrollRatio > 0.02
+                      ? `条漫进度 ${Math.round(prog.scrollRatio * 100)}%`
+                      : formatReadingProgressLabel(prog, book.page_count)
+                  : formatReadingProgressLabel(prog, book.page_count);
+              const progPct =
+                book.page_count > 0 && prog
+                  ? prog.completed
+                    ? 100
+                    : isWebtoonBook && book.page_count <= 1
+                      ? Math.min(100, Math.round(prog.scrollRatio * 100))
+                      : Math.min(
+                          100,
+                          Math.round(
+                            ((prog.pageIndex + (isWebtoonBook ? prog.scrollRatio : 1)) / book.page_count) * 100,
+                          ),
+                        )
+                  : 0;
+              const isRtlBook = book.reading_mode === 'rtl';
+              const serStatus = resolveBookSerializationStatus(book);
+              const grpKey = resolveSeriesGroupKey(book);
+              const seriesGroup = groupByKey.get(grpKey);
+              const showSeriesTocBtn = Boolean(
+                seriesGroup && (seriesGroup.totalChapters > 1 || String(book.series || '').trim()),
+              );
+
+              return (
+                <article
+                  key={book.id}
+                  className={`manga-book-card kind-${book.kind} ${isRtlBook ? 'spine-right' : 'spine-left'}`}
+                >
+                  <div className="manga-cover-wrap">
+                    <button
+                      type="button"
+                      className="manga-cover-btn"
+                      disabled={!book.page_count}
+                      onClick={() => openBookReader(book.id)}
+                      aria-label={`阅读《${book.title}》`}
+                    >
+                      {book.cover_thumbnail_url || book.cover_preview_url ? (
+                        <img
+                          src={book.cover_thumbnail_url || book.cover_preview_url}
+                          alt={`${book.title} 封面`}
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="manga-cover-fallback">
+                          <BookOpen size={28} />
+                          <span>{!book.page_count && book.missing_page_count > 0 ? '原图已移除' : mangaKindLabel(book.kind)}</span>
+                        </div>
+                      )}
+                      <span className="manga-spine-crease" aria-hidden="true" />
+                    </button>
+
+                    <div className="manga-cover-top">
+                      <span className={`manga-badge-kind is-${book.kind}`}>
+                        {mangaKindLabel(book.kind)} · {readingModeBadge(book.reading_mode)}
+                      </span>
+                      <button
+                        type="button"
+                        className={`manga-fav-btn ${book.favorite ? 'filled' : ''}`}
+                        aria-label={book.favorite ? '取消收藏刊物' : '收藏刊物'}
+                        onClick={() => handleToggleFavorite(book)}
+                      >
+                        <Heart size={15} />
+                      </button>
+                    </div>
+
+                    <div className="manga-cover-bottom">
+                      <span className="manga-page-pill">{book.page_count} 页</span>
+                    </div>
+
+                    {progPct > 0 && (
+                      <div className="manga-cover-progress" aria-hidden="true">
+                        <i style={{ width: `${progPct}%` }} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="manga-book-body">
+                    <div className="manga-book-meta-top">
+                      {book.chapter_label && book.chapter_label !== mangaKindLabel(book.kind) && (
+                        <span className="manga-vol-chip">{book.chapter_label}</span>
+                      )}
+                      {book.series && (
+                        <button
+                          type="button"
+                          className="shelf-series truncate"
+                          onClick={() => setSeriesDrawerKey(grpKey)}
+                        >
+                          {book.series}
+                        </button>
+                      )}
+                      {showSeriesTocBtn && (
+                        <button
+                          type="button"
+                          className="manga-toc-chip-btn"
+                          style={{ marginLeft: 'auto' }}
+                          onClick={() => setSeriesDrawerKey(grpKey)}
+                        >
+                          <List size={11} />
+                          <span>目录 ({seriesGroup.totalChapters}话)</span>
+                        </button>
+                      )}
+                    </div>
+                    <h3 className="manga-book-title" title={book.title}>
+                      {book.title}
+                    </h3>
+                    {bookWarnings(book) && <small className="book-alert">{bookWarnings(book)}</small>}
+                    <div className="row wrap" style={{ gap: '6px' }}>
+                      {serStatus ? (
+                        <span className={`manga-serial-badge ${serStatus === 'completed' ? 'is-completed' : 'is-ongoing'}`}>
+                          {serStatus === 'completed' ? '已完结' : '连载中'}
+                        </span>
+                      ) : null}
+                      <small className="muted">
+                        {(book.auto_sync || book.auto_managed) ? '自动追更' : ''}
+                        {prog && book.page_count > prog.totalPages && (
+                          <strong className="shelf-update"> · 新增 {book.page_count - prog.totalPages} 页</strong>
+                        )}
+                        {!!prog?.bookmarksCount && ` · ★ ${prog.bookmarksCount} 个书签`}
+                      </small>
+                    </div>
+                    <div className="manga-book-sub muted small">
+                      {(() => {
+                        const subMeta =
+                          book.author ||
+                          (book.project && book.project !== book.title && book.project !== book.series
+                            ? book.project
+                            : '');
+                        return subMeta ? (
+                          <>
+                            <span className="truncate">{subMeta}</span>
+                            <span>· {progLabel}</span>
+                          </>
+                        ) : (
+                          <span>{progLabel}</span>
+                        );
+                      })()}
+                    </div>
+
+                    <div className="manga-book-actions">
+                      <Button
+                        primary
+                        className="manga-read-btn"
+                        disabled={!book.page_count}
+                        onClick={() => openBookReader(book.id)}
+                      >
+                        <BookOpen size={14} />
+                        {prog && !prog.completed && (prog.currentPage > 1 || prog.scrollRatio > 0.02) ? '继续阅读' : '阅读'}
+                      </Button>
+                      <IconButton
+                        icon={Pencil}
+                        label="编辑章节信息与页序"
+                        onClick={() => setEditorModal({ mode: 'edit', book })}
+                      />
+                      <IconButton
+                        icon={Download}
+                        label="下载标准 .CBZ 漫画包"
+                        disabled={!book.page_count}
+                        onClick={() => handleDownloadCbz(book)}
+                      />
+                      <IconButton
+                        icon={Trash2}
+                        label="移出漫画书架"
+                        onClick={() => handleDeleteBook(book)}
+                      />
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          {discoverySection}
+        </>
+      )}
+
+      {/* Series Chapter Directory Modal / Drawer */}
+      {activeSeriesDrawerGroup && (
+        <Modal
+          wide
+          title={`系列章节目录 · 《${activeSeriesDrawerGroup.name}》`}
+          onClose={() => setSeriesDrawerKey('')}
+        >
+          <div className="stack">
+            <div className="manga-toc-summary-bar">
+              <div className="row wrap" style={{ gap: '8px' }}>
+                <span
+                  className={`manga-serial-badge ${activeSeriesDrawerGroup.serializationStatus === 'completed' ? 'is-completed' : 'is-ongoing'}`}
+                >
+                  {activeSeriesDrawerGroup.serializationStatus === 'completed' ? '已完结' : '连载中'}
+                </span>
+                <strong>共 {activeSeriesDrawerGroup.totalChapters} 话</strong>
+                <span
+                  className={`manga-unread-pill ${activeSeriesDrawerGroup.unreadChapters === 0 ? 'all-read' : ''}`}
+                >
+                  {activeSeriesDrawerGroup.unreadChapters === 0
+                    ? '全部已读'
+                    : `未读 ${activeSeriesDrawerGroup.unreadChapters} 话`}
+                </span>
+              </div>
+              {activeSeriesDrawerGroup.activeChapter && (
+                <Button
+                  primary
+                  onClick={() => {
+                    const targetId = activeSeriesDrawerGroup.activeChapter.id;
+                    setSeriesDrawerKey('');
+                    openBookReader(targetId);
+                  }}
+                >
+                  <BookOpen size={14} />
+                  立即阅读 {activeSeriesDrawerGroup.activeChapter.chapter_label || activeSeriesDrawerGroup.activeChapter.title}
+                </Button>
+              )}
+            </div>
+
+            <div className="manga-toc-list" role="list">
+              {activeSeriesDrawerGroup.chapters.map((ch, idx) => {
+                const chProg = progressFor(ch);
+                const isRead = Boolean(chProg?.completed);
+                const inProgress =
+                  !isRead && Boolean(chProg && (chProg.currentPage > 1 || chProg.scrollRatio > 0.02));
+                const statusBadge = isRead
+                  ? '已读完'
+                  : inProgress
+                    ? ch.reading_mode === 'webtoon' && ch.page_count <= 1
+                      ? `条漫 ${Math.round(chProg.scrollRatio * 100)}%`
+                      : `读至 ${formatPageNumber(chProg.currentPage)}`
+                    : '未读';
+
+                return (
+                  <div key={ch.id} className="manga-toc-row" role="listitem">
+                    <div className="manga-toc-row-left">
+                      <span className="manga-toc-idx">#{String(idx + 1).padStart(2, '0')}</span>
+                      <div className="manga-toc-row-title">
+                        <div className="row wrap" style={{ gap: '6px' }}>
+                          <span className="manga-vol-chip">{ch.chapter_label || `第 ${idx + 1} 话`}</span>
+                          <strong>{ch.title}</strong>
+                        </div>
+                        <small className="muted">
+                          {mangaKindLabel(ch.kind)} · 共 {ch.page_count} 页
+                          {chProg?.bookmarksCount ? ` · ★ ${chProg.bookmarksCount} 书签` : ''}
+                        </small>
+                      </div>
+                    </div>
+                    <div className="manga-toc-row-right">
+                      <span
+                        className={`manga-serial-badge ${isRead ? 'is-completed' : inProgress ? 'is-ongoing' : 'is-unmarked'}`}
+                      >
+                        {statusBadge}
+                      </span>
+                      <Button
+                        primary={inProgress || (!isRead && ch.id === activeSeriesDrawerGroup.activeChapter?.id)}
+                        className="mini-btn"
+                        disabled={!ch.page_count}
+                        onClick={() => {
+                          setSeriesDrawerKey('');
+                          openBookReader(ch.id);
+                        }}
+                      >
+                        <BookOpen size={13} />
+                        {inProgress ? '继续阅读' : '阅读'}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </Modal>
       )}
 
       {editorModal && (
@@ -634,9 +1088,11 @@ export default function MangaBookshelf({
         <MangaReader
           key={readingBook.id}
           book={readingBook}
+          seriesBooks={readingSeriesBooks}
           onClose={() => {
             setReadingBook(null);
             refreshProgress();
+            loadBooks();
           }}
           onSelectBook={nextId => openBookReader(nextId)}
           onPersistSettings={handlePersistReaderSettings}
@@ -670,8 +1126,16 @@ export function MangaEditorModal({
   const [filterProject, setFilterProject] = useState(seed.project || '');
   const [poolOrder, setPoolOrder] = useState(() => (seed.project ? 'asc' : 'desc'));
   const [doublePage, setDoublePage] = useState(Boolean(seed.double_page));
-  const [autoSync, setAutoSync] = useState(Boolean(seed.auto_managed));
-  const [publication, setPublication] = useState(seed.publication || 'serial');
+  const [serializationStatus, setSerializationStatus] = useState(() => {
+    if (seed.serialization_status !== undefined) return String(seed.serialization_status || '');
+    if (seed.publication === 'complete') return 'completed';
+    if (seed.publication === 'serial' && mode === 'edit') return 'ongoing';
+    return '';
+  });
+  const [autoSync, setAutoSync] = useState(() =>
+    seed.auto_sync !== undefined ? Boolean(seed.auto_sync) : Boolean(seed.auto_managed),
+  );
+  const [autoSyncTouched, setAutoSyncTouched] = useState(false);
   const [hideInGallery, setHideInGallery] = useState(
     seed.hide_pages_in_gallery !== undefined ? Boolean(seed.hide_pages_in_gallery) : true,
   );
@@ -727,7 +1191,6 @@ export function MangaEditorModal({
     loadCandidates(filterProject, poolOrder);
   }, [filterProject, poolOrder, loadCandidates]);
 
-  // Ensure any pre-selected page IDs not in the first 100 pool are hydrated into cache
   useEffect(() => {
     const missing = pageIds.filter(id => !cacheRef.current.has(id));
     if (!missing.length) return;
@@ -748,7 +1211,6 @@ export function MangaEditorModal({
     };
   }, [pageIds]);
 
-  // Sort checklist so selected pages stay pinned at top in exact P01..Pn reading order!
   const orderedChecklistItems = useMemo(() => {
     const selectedSet = new Set(pageIds);
     const pinned = pageIds.map(id => cacheRef.current.get(id) || candidatePool.find(x => x.id === id)).filter(Boolean);
@@ -773,17 +1235,16 @@ export function MangaEditorModal({
   };
 
   const submitBook = async openImmediately => {
-    const changed = !book || JSON.stringify(book.page_ids) !== JSON.stringify(pageIds);
-    const manual = changed || project !== book?.project;
-    if (changed && !pageIds.length) {
+    const pagesChanged = !book || JSON.stringify(book.page_ids || []) !== JSON.stringify(pageIds);
+    const projectChanged = Boolean(book && String(project || '') !== String(book.project || ''));
+    if (pagesChanged && !pageIds.length) {
       setError('请至少勾选 1 页图片编入本册');
       return;
     }
-    if (book?.auto_managed && manual && !confirm('更改项目或页序将切换为手动编排，确定继续？')) return;
-    if (changed && book?.missing_page_count && !confirm('新编排将替换缺页位置，确定保存？')) return;
     setBusy(true);
     setError('');
     try {
+      const publication = serializationStatus === 'completed' ? 'complete' : 'serial';
       const payload = {
         title: title.trim() || project || (kind === 'doujinshi' ? '同人志新刊' : '漫画新章节'),
         kind,
@@ -795,11 +1256,18 @@ export function MangaEditorModal({
         project,
         double_page: doublePage,
         hide_pages_in_gallery: hideInGallery,
+        serialization_status: serializationStatus,
         publication,
-        ...(book?.auto_project ? { auto_managed: autoSync && !manual } : {}),
-        ...(changed ? { page_ids: pageIds } : {}),
-        ...(changed || book?.cover_id !== coverId ? { cover_id: pageIds.includes(coverId) ? coverId : pageIds[0] } : {}),
+        // Keep auto_sync untouched on metadata-only edits unless explicitly toggled by the user!
+        ...(autoSyncTouched ? { auto_sync: autoSync, auto_managed: autoSync } : {}),
+        ...(pagesChanged ? { page_ids: pageIds } : {}),
+        ...(pagesChanged || book?.cover_id !== coverId
+          ? { cover_id: pageIds.includes(coverId) ? coverId : pageIds[0] }
+          : {}),
       };
+      if (projectChanged && !autoSyncTouched && book?.auto_managed && !project) {
+        payload.auto_sync = false;
+      }
       const saved =
         mode === 'edit' && book?.id
           ? await patch(`/api/manga/${enc(book.id)}`, payload)
@@ -855,7 +1323,7 @@ export function MangaEditorModal({
                 placeholder="如 第1话 / Vol.1 / C107"
               />
             </Field>
-            <Field label="所属系列（同系列自动支持上下话切换）">
+            <Field label="所属系列（同系列自动聚合合集与目录）">
               <input
                 value={series}
                 onChange={e => setSeries(e.target.value)}
@@ -871,30 +1339,52 @@ export function MangaEditorModal({
                 placeholder="如 Drawing Studio Circle"
               />
             </Field>
-            <Field label="关联项目文件夹（选填）">
-              <select value={project} onChange={e => setProject(e.target.value)}>
-                <option value="">不绑定特定项目</option>
-                {projects.map(p => (
-                  <option key={p.name} value={p.name}>{p.name}（{p.count}）</option>
-                ))}
+            <Field label="连载状态标记">
+              <select
+                aria-label="连载状态"
+                value={serializationStatus}
+                onChange={e => setSerializationStatus(e.target.value)}
+              >
+                <option value="">未标记</option>
+                <option value="ongoing">连载中 (ongoing)</option>
+                <option value="completed">已完结 (completed)</option>
               </select>
             </Field>
           </div>
         </div>
 
+        <Field label="关联项目文件夹（选填）">
+          <select value={project} onChange={e => setProject(e.target.value)}>
+            <option value="">不绑定特定项目</option>
+            {projects.map(p => (
+              <option key={p.name} value={p.name}>{p.name}（{p.count}）</option>
+            ))}
+          </select>
+        </Field>
+
         {book && bookWarnings(book) && <div className="book-alert">{bookWarnings(book)}</div>}
-        <div className="row wrap">
-          <Field label="刊物状态">
-            <select value={publication} onChange={e => setPublication(e.target.value)}>
-              <option value="serial">连载中</option><option value="complete">已完结</option>
-            </select>
-          </Field>
-          {book?.auto_project && <label className="row">
-            <input type="checkbox" checked={autoSync} onChange={e => setAutoSync(e.target.checked)} />
-            同步项目新增页
-          </label>}
-        </div>
+
         <div className="manga-editor-toggles">
+          <label className="manga-check-option">
+            <input
+              type="checkbox"
+              checked={autoSync}
+              disabled={!project && !book?.auto_project}
+              onChange={e => {
+                setAutoSync(e.target.checked);
+                setAutoSyncTouched(true);
+              }}
+            />
+            <div>
+              <strong>自动追更同步</strong>
+              <small className="muted">
+                {project || book?.auto_project
+                  ? '开启后自动吸纳关联项目新增编号页（仅修改标题/系列/连载状态不会中断自动追更）。'
+                  : '先在上方选择关联项目文件夹，即可启用自动追更同步新增页。'}
+              </small>
+            </div>
+          </label>
+
           <label className="manga-check-option">
             <input
               type="checkbox"
@@ -906,6 +1396,7 @@ export function MangaEditorModal({
               <small className="muted">开启后，本册内的漫画页仅在「漫画 · 同人志」书架中阅读，不再混入单图画廊列表。</small>
             </div>
           </label>
+
           {readingMode !== 'webtoon' && (
             <label className="manga-check-option">
               <input

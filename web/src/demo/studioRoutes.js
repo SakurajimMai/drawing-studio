@@ -1,11 +1,18 @@
 import { makeDemoArtworkSvg } from '../demoData.js';
+import { registerComicDemoRoutes } from './comicRoutes.js';
 import {
   STUDIO_PIPELINES,
   STUDIO_PAGE_TEMPLATES,
   STUDIO_SHOT_TYPES,
   STUDIO_STYLE_PRESETS,
+  DEFAULT_CHARACTER_BIBLE,
   buildLocalStoryboard,
 } from '../creativeStudio.js';
+import {
+  makeId,
+  normalizeGlobalCharacter,
+  summarizeStudioVersion,
+} from '../components/studio/projectDrafts.js';
 import wfComicRegional from '../../../workflows/comic-illustrious-regional.json' with { type: 'json' };
 import wfComicScreentone from '../../../workflows/comic-manga-screentone.json' with { type: 'json' };
 import wfComicMossHd from '../../../workflows/comic-moss-multipanel-hd.json' with { type: 'json' };
@@ -58,6 +65,12 @@ export function buildDemoCbzBytes(body = {}) {
   const files = [{ name: 'ComicInfo.xml', data: enc.encode(xml) }];
   const pageList = itemIds.length ? itemIds : ['demo-page-1'];
   pageList.forEach((id, idx) => {
+    const image = body.page_images?.[idx]?.match(/^data:image\/(webp|png|jpeg);base64,(.+)$/);
+    if (image) {
+      files.push({ name: String(idx + 1).padStart(3, '0') + '.' + image[1],
+        data: Uint8Array.from(atob(image[2]), ch => ch.charCodeAt(0)) });
+      return;
+    }
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1130"><rect width="100%" height="100%" fill="#f8f5ee"/><text x="50%" y="50%" text-anchor="middle" font-size="28" fill="#18181b">${escapeXmlText(title)} · P${String(idx + 1).padStart(2, '0')} (${escapeXmlText(id)})</text></svg>`;
     files.push({ name: `${String(idx + 1).padStart(3, '0')}.svg`, data: enc.encode(svg) });
   });
@@ -152,7 +165,69 @@ function buildExtensionsSummary(state, clone) {
   };
 }
 
+function ensureDemoStudioStore(state) {
+  if (!Array.isArray(state.studioVersions)) {
+    state.studioVersions = [];
+  }
+  if (!Array.isArray(state.studioCharacters)) {
+    const firstImg = (state.gallery || []).find(g => g.media_type !== 'video')?.id || '';
+    const secondImg =
+      (state.gallery || []).filter(g => g.media_type !== 'video')[1]?.id || firstImg;
+    const t0 = new Date(Date.now() - 120000).toISOString();
+    const t1 = new Date(Date.now() - 60000).toISOString();
+    state.studioCharacters = [
+      normalizeGlobalCharacter({
+        ...DEFAULT_CHARACTER_BIBLE[0],
+        id: 'demo-char-linyue',
+        ref_image_id: firstImg,
+        tags: ['1girl', '女主', '剑客'],
+        notes: '北境巡夜人银发女主设定锚点',
+        created_at: t1,
+        updated_at: t1,
+      }),
+      normalizeGlobalCharacter({
+        ...DEFAULT_CHARACTER_BIBLE[1],
+        id: 'demo-char-guchen',
+        ref_image_id: secondImg,
+        tags: ['1boy', '男主', '风衣'],
+        notes: '赛博天台战术风衣男主设定锚点',
+        created_at: t0,
+        updated_at: t0,
+      }),
+    ].filter(Boolean);
+  }
+  return state;
+}
+
+function upsertDemoCharacter(state, rawInput) {
+  if (!rawInput || typeof rawInput !== 'object') {
+    throw new Error('角色数据无效');
+  }
+  const cleanName = String(rawInput.name || '').trim();
+  if (!cleanName) {
+    throw new Error('角色名称不能为空');
+  }
+  const targetId = String(rawInput.id || '').trim() || `demo-char-${++state.seq || makeId()}`;
+  const existingIdx = state.studioCharacters.findIndex(c => c.id === targetId);
+  const existing = existingIdx >= 0 ? state.studioCharacters[existingIdx] : null;
+  const now = new Date().toISOString();
+  const normalized = normalizeGlobalCharacter({
+    ...(existing || {}),
+    ...rawInput,
+    id: targetId,
+    name: cleanName.slice(0, 60),
+    created_at: existing?.created_at || rawInput.created_at || now,
+    updated_at: now,
+  });
+  if (existingIdx >= 0) {
+    state.studioCharacters.splice(existingIdx, 1);
+  }
+  state.studioCharacters.unshift(normalized);
+  return normalized;
+}
+
 export function registerStudioDemoRoutes(router) {
+  registerComicDemoRoutes(router);
   router.register('GET', '/api/studio/blueprints', ({ state, clone }) => {
     const customPipes = Array.isArray(state.customStudioBlueprints) ? state.customStudioBlueprints : [];
     const customTpls = Array.isArray(state.customPageTemplates) ? state.customPageTemplates : [];
@@ -168,6 +243,127 @@ export function registerStudioDemoRoutes(router) {
       style_presets: STUDIO_STYLE_PRESETS,
       creative_workflows: DEMO_CREATIVE_WORKFLOWS,
     });
+  });
+
+  router.register('GET', '/api/studio/versions', ({ state, clone }) => {
+    ensureDemoStudioStore(state);
+    const rows = [...state.studioVersions]
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+      .map(row => {
+        const counts = summarizeStudioVersion(row.draft, row);
+        return {
+          id: row.id,
+          project: row.project,
+          chapter: row.chapter || '',
+          pipeline: row.pipeline,
+          note: counts.note,
+          character_count: counts.character_count,
+          shot_count: counts.shot_count,
+          filled_panel_count: counts.filled_panel_count,
+          created_at: row.created_at,
+          updated_at: row.updated_at || row.created_at,
+        };
+      });
+    return clone(rows);
+  });
+
+  router.register('GET', '/api/studio/versions/:id', ({ state, params, clone }) => {
+    ensureDemoStudioStore(state);
+    const found = state.studioVersions.find(v => v.id === params.id);
+    if (!found) throw new Error('版本不存在');
+    const counts = summarizeStudioVersion(found.draft, found);
+    return clone({ ...found, ...counts });
+  });
+
+  router.register('POST', '/api/studio/versions', ({ state, body, clone }) => {
+    ensureDemoStudioStore(state);
+    const draft = body && typeof body === 'object' ? body : {};
+    const project = String(draft.project || '').trim();
+    const pipeline = String(draft.pipelineId || draft.pipeline || '').trim();
+    if (!project || !pipeline) {
+      throw new Error('请填写项目名并选择创作类型');
+    }
+    const counts = summarizeStudioVersion(draft, draft);
+    const saved = {
+      id: `demo-ver-${++state.seq || makeId()}`,
+      project,
+      chapter: String(draft.chapter || '').slice(0, 40),
+      pipeline,
+      note: counts.note,
+      character_count: counts.character_count,
+      shot_count: counts.shot_count,
+      filled_panel_count: counts.filled_panel_count,
+      created_at: new Date().toISOString(),
+      draft: clone(draft),
+    };
+    state.studioVersions.unshift(saved);
+    return clone(saved);
+  });
+
+  router.register('DELETE', '/api/studio/versions/:id', ({ state, params }) => {
+    ensureDemoStudioStore(state);
+    state.studioVersions = state.studioVersions.filter(v => v.id !== params.id);
+    return { ok: true };
+  });
+
+  router.register('GET', '/api/studio/characters', ({ state, clone }) => {
+    ensureDemoStudioStore(state);
+    const sorted = [...state.studioCharacters].sort((a, b) =>
+      String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')),
+    );
+    return clone(sorted);
+  });
+
+  router.register('POST', '/api/studio/characters', ({ state, body, clone }) => {
+    ensureDemoStudioStore(state);
+    if (body && Array.isArray(body.items)) {
+      const savedItems = [];
+      for (const item of body.items) {
+        if (item && String(item.name || '').trim()) {
+          savedItems.push(upsertDemoCharacter(state, item));
+        }
+      }
+      return clone({ ok: true, items: savedItems, count: savedItems.length });
+    }
+    const saved = upsertDemoCharacter(state, body);
+    return clone(saved);
+  });
+
+  router.register('PATCH', '/api/studio/characters/:id', ({ state, params, body, clone }) => {
+    ensureDemoStudioStore(state);
+    const idx = state.studioCharacters.findIndex(c => c.id === params.id);
+    if (idx < 0) throw new Error('角色不存在');
+    const current = state.studioCharacters[idx];
+    const patchObj = body && typeof body === 'object' ? body : {};
+    if ('name' in patchObj && !String(patchObj.name || '').trim()) {
+      throw new Error('角色名称不能为空');
+    }
+    const nextRef =
+      'ref_image_id' in patchObj
+        ? patchObj.ref_image_id
+        : 'refImageId' in patchObj
+          ? patchObj.refImageId
+          : 'reference' in patchObj
+            ? patchObj.reference
+            : current.ref_image_id;
+    const updated = normalizeGlobalCharacter({
+      ...current,
+      ...patchObj,
+      id: current.id,
+      ref_image_id: nextRef,
+      refImageId: nextRef,
+      reference: nextRef,
+      created_at: current.created_at,
+      updated_at: new Date().toISOString(),
+    });
+    state.studioCharacters[idx] = updated;
+    return clone(updated);
+  });
+
+  router.register('DELETE', '/api/studio/characters/:id', ({ state, params }) => {
+    ensureDemoStudioStore(state);
+    state.studioCharacters = state.studioCharacters.filter(c => c.id !== params.id);
+    return { ok: true };
   });
 
   router.register('POST', '/api/studio/storyboard', ({ body }) => {

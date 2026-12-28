@@ -549,6 +549,161 @@ class MangaBookshelfAndSeparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('is_manga', cols)
         self.assertGreater(len(reopened_db.list_gallery_summaries(exclude_video=True)), 75)
 
+    async def test_delete_impact_preflight_serialization_status_auto_sync_and_rich_bookmarks(self):
+        p1 = await self.gallery.archive('t-imp-1', _png_bytes((600, 850), (40, 80, 120)), 'imp_01.png', {'page': 1, 'chapter': '第1话'}, project='苍穹残响')
+        p2 = await self.gallery.archive('t-imp-2', _png_bytes((600, 850), (60, 100, 140)), 'imp_02.png', {'page': 2, 'chapter': '第1话'}, project='苍穹残响')
+        p3 = await self.gallery.archive('t-imp-3', _png_bytes((600, 850), (80, 120, 160)), 'imp_03.png', {'page': 3, 'chapter': '第1话'}, project='苍穹残响')
+        free_img = await self.gallery.archive('t-free', _png_bytes((600, 850), (180, 90, 60)), 'solo.png', {'prompt': 'standalone'}, project='独立插画')
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app),
+            base_url='https://studio.local',
+            cookies=self.cookies,
+        ) as client:
+            # Materialize auto-managed chapter 1 via GET /api/manga, plus a manual anthology volume referencing p2
+            shelf = (await client.get('/api/manga')).json()
+            auto_book = next(b for b in shelf['items'] if b['project'] == '苍穹残响')
+            self.assertTrue(auto_book['auto_managed'])
+            self.assertTrue(auto_book['auto_sync'])
+            self.assertEqual(auto_book['serialization_status'], '')
+
+            manual_book = (await client.post('/api/manga', json={
+                'title': '苍穹精选集',
+                'series': '苍穹残响',
+                'chapter_label': '特辑',
+                'serialization_status': 'ongoing',
+                'page_ids': [p2['id']],
+            })).json()
+            self.assertEqual(manual_book['serialization_status'], 'ongoing')
+
+            # Invalid serialization_status returns 400
+            bad_status = await client.post('/api/manga', json={
+                'title': '坏状态',
+                'serialization_status': 'paused_forever',
+                'page_ids': [p1['id']],
+            })
+            self.assertEqual(bad_status.status_code, 400)
+
+            # 1. POST /api/gallery/delete-impact preflight
+            bad_impact = await client.post('/api/gallery/delete-impact', json={'ids': 'not-a-list'})
+            self.assertEqual(bad_impact.status_code, 400)
+
+            safe_impact = (await client.post('/api/gallery/delete-impact', json={'ids': [free_img['id']]})).json()
+            self.assertEqual(safe_impact, {'affected': False, 'books': []})
+
+            hit_impact = (await client.post('/api/gallery/delete-impact', json={'ids': [p2['id'], p3['id']]})).json()
+            self.assertTrue(hit_impact['affected'])
+            impact_by_id = {b['id']: b for b in hit_impact['books']}
+            self.assertEqual(impact_by_id[auto_book['id']]['slots'], ['P02', 'P03'])
+            self.assertEqual(impact_by_id[auto_book['id']]['chapter_label'], '第1话')
+            self.assertEqual(impact_by_id[manual_book['id']]['slots'], ['P01'])
+            self.assertEqual(impact_by_id[manual_book['id']]['series'], '苍穹残响')
+
+            # 2. Metadata-only PATCH via /api/manga/books/{book_id} preserves auto_sync / auto_managed!
+            meta_patched = await client.patch(f"/api/manga/books/{auto_book['id']}", json={
+                'title': '苍穹残响 第一话（精校版）',
+                'series': '苍穹残响',
+                'chapter_label': '第1话',
+                'author': 'Studio Raven',
+                'summary': '修订单元数据不打断自动追更',
+                'reading_direction': 'ltr',
+                'kind': 'comic',
+                'serialization_status': 'completed',
+                'cover_image_id': p3['id'],
+            })
+            self.assertEqual(meta_patched.status_code, 200, meta_patched.text)
+            mp = meta_patched.json()
+            self.assertTrue(mp['auto_managed'])
+            self.assertTrue(mp['auto_sync'])
+            self.assertEqual(mp['serialization_status'], 'completed')
+            self.assertEqual(mp['publication'], 'complete')
+            self.assertEqual(mp['reading_mode'], 'ltr')
+            self.assertEqual(mp['reading_direction'], 'ltr')
+            self.assertEqual(mp['cover_id'], p3['id'])
+            self.assertEqual(mp['cover_image_id'], p3['id'])
+
+            # Auto-sync still picks up newly added page 4 after metadata-only edit!
+            p4 = await self.gallery.archive('t-imp-4', _png_bytes((600, 850), (100, 140, 180)), 'imp_04.png', {'page': 4, 'chapter': '第1话'}, project='苍穹残响')
+            await client.get('/api/manga')
+            reloaded_auto = (await client.get(f"/api/manga/books/{auto_book['id']}")).json()
+            self.assertEqual(reloaded_auto['page_ids'], [p1['id'], p2['id'], p3['id'], p4['id']])
+            self.assertEqual(reloaded_auto['serialization_status'], 'completed')
+            self.assertTrue(reloaded_auto['auto_sync'])
+
+            # Explicit auto_sync: False turns off auto_sync without reordering pages
+            off_resp = await client.patch(f"/api/manga/books/{auto_book['id']}", json={'auto_sync': False})
+            self.assertEqual(off_resp.status_code, 200)
+            self.assertFalse(off_resp.json()['auto_sync'])
+            self.assertFalse(off_resp.json()['auto_managed'])
+
+            # Re-enable auto_sync: True, then verify reordering page_ids turns off auto_sync automatically
+            on_resp = await client.patch(f"/api/manga/books/{auto_book['id']}", json={'auto_sync': True})
+            self.assertEqual(on_resp.status_code, 200)
+            self.assertTrue(on_resp.json()['auto_sync'])
+
+            reordered = await client.patch(f"/api/manga/books/{auto_book['id']}", json={
+                'page_ids': [p4['id'], p3['id'], p2['id'], p1['id']],
+            })
+            self.assertEqual(reordered.status_code, 200)
+            self.assertFalse(reordered.json()['auto_sync'])
+            self.assertFalse(reordered.json()['auto_managed'])
+
+            # 3. Structured in-reader bookmarks round-trip on PUT /api/manga/books/{book_id}/progress
+            rich_bookmarks = [
+                {
+                    'page': (i % 4) + 1,
+                    'scroll_ratio': round((i % 10) * 0.1, 2),
+                    'label': f'高光分镜 #{i + 1}',
+                    'created_at': f'2026-12-27T02:{i:02d}:00Z',
+                }
+                for i in range(35)
+            ]
+            prog_put = await client.put(f"/api/manga/books/{auto_book['id']}/progress", json={
+                'current_page': 2,
+                'scroll_ratio': 0.42,
+                'completed': False,
+                'bookmarks': rich_bookmarks,
+            })
+            self.assertEqual(prog_put.status_code, 200, prog_put.text)
+            prog_body = prog_put.json()
+            self.assertEqual(prog_body['current_page'], 2)
+            self.assertEqual(prog_body['pageIndex'], 1)
+            self.assertEqual(prog_body['pageId'], p3['id'])  # 2nd page in reversed [p4, p3, p2, p1]
+            self.assertEqual(prog_body['total_pages'], 4)
+            self.assertEqual(prog_body['scroll_ratio'], 0.42)
+            self.assertEqual(prog_body['offset'], 0.42)
+            self.assertFalse(prog_body['completed'])
+            # Capped cleanly at 30 entries with exact dict fields preserved
+            self.assertEqual(len(prog_body['bookmarks']), 30)
+            self.assertEqual(prog_body['bookmarks'][0], {
+                'page': 1,
+                'scroll_ratio': 0.0,
+                'label': '高光分镜 #1',
+                'created_at': '2026-12-27T02:00:00Z',
+            })
+
+            # Subsequent progress update omitting bookmarks preserves existing saved bookmarks
+            prog_next = await client.put(f"/api/manga/{auto_book['id']}/progress", json={
+                'current_page': 4,
+                'scroll_ratio': 1.0,
+                'completed': True,
+            })
+            self.assertEqual(prog_next.status_code, 200)
+            self.assertTrue(prog_next.json()['completed'])
+            self.assertEqual(len(prog_next.json()['bookmarks']), 30)
+
+            # Out-of-bounds bookmark page or scroll_ratio returns 400
+            bad_bm_page = await client.put(f"/api/manga/books/{auto_book['id']}/progress", json={
+                'current_page': 1,
+                'bookmarks': [{'page': 99, 'scroll_ratio': 0.2, 'label': '越界'}],
+            })
+            self.assertEqual(bad_bm_page.status_code, 400)
+            bad_bm_ratio = await client.put(f"/api/manga/books/{auto_book['id']}/progress", json={
+                'current_page': 1,
+                'bookmarks': [{'page': 1, 'scroll_ratio': 1.5, 'label': '越界'}],
+            })
+            self.assertEqual(bad_bm_ratio.status_code, 400)
+
 
 if __name__ == '__main__':
     unittest.main()

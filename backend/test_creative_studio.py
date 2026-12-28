@@ -945,6 +945,175 @@ class CreativeStudioEndpointsTests(unittest.IsolatedAsyncioTestCase):
         finally:
             main.runtime, main.llm_runtime = saved_rt, saved_llm
 
+    async def test_studio_characters_crud_batch_migration_and_enriched_versions(self):
+        ref_img = await self.gallery.archive(
+            't-char-ref',
+            _make_sample_png(320, 480, (120, 90, 200)),
+            'linyue_ref.png',
+            {'prompt': '1girl, silver hair'},
+            project='星屑企划',
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app),
+            base_url='https://studio.local',
+            cookies=self.cookies,
+        ) as client:
+            # 1. Initially empty
+            init_chars = await client.get('/api/studio/characters')
+            self.assertEqual(init_chars.status_code, 200)
+            self.assertEqual(init_chars.json(), [])
+
+            # Validation errors: empty name, >60 char name, non-dict body, bad tags
+            for bad_payload in (
+                {'name': '   '},
+                {'name': '林' * 61},
+                {'name': '合法名', 'tags': {'bad': 1}},
+            ):
+                bad_res = await client.post('/api/studio/characters', json=bad_payload)
+                self.assertEqual(bad_res.status_code, 400)
+            bad_arr = await client.post(
+                '/api/studio/characters',
+                content=b'["not-dict"]',
+                headers={'content-type': 'application/json'},
+            )
+            self.assertEqual(bad_arr.status_code, 400)
+
+            # 2. Single character create with normalization + camelCase refImageId + optional LoRA metadata
+            c1_resp = await client.post('/api/studio/characters', json={
+                'name': '  林月  ',
+                'appearance': 'A' * 550,
+                'outfit': 'O' * 530,
+                'refImageId': ref_img['id'],
+                'notes': 'N' * 450,
+                'tags': [f'tag-{i}' for i in range(16)],
+                'gender_tag': '1girl',
+                'lora_id': 'lora-linyue',
+                'lora_name': 'linyue_v2.safetensors',
+                'lora_weight': 0.85,
+                'trigger_words': ['linyue_char', 'silver_blade'],
+            })
+            self.assertEqual(c1_resp.status_code, 201, c1_resp.text)
+            c1 = c1_resp.json()
+            self.assertEqual(c1['name'], '林月')
+            self.assertEqual(len(c1['appearance']), 500)
+            self.assertEqual(len(c1['outfit']), 500)
+            self.assertEqual(c1['ref_image_id'], ref_img['id'])
+            self.assertEqual(len(c1['notes']), 400)
+            self.assertEqual(len(c1['tags']), 12)
+            self.assertEqual(c1['lora_id'], 'lora-linyue')
+            self.assertEqual(c1['trigger_words'], ['linyue_char', 'silver_blade'])
+            self.assertTrue(c1['created_at'])
+            self.assertTrue(c1['updated_at'])
+
+            # 3. Batch localStorage migration import with client-provided IDs & upsert-by-id
+            batch_resp = await client.post('/api/studio/characters', json={
+                'items': [
+                    {
+                        'id': 'local-char-guchen',
+                        'name': '顾沉',
+                        'appearance': 'dark blue short hair, golden eyes',
+                        'outfit': 'white trench coat',
+                        'reference': ref_img['id'],
+                        'tags': '男主, 剑客, 男主',
+                        'notes': '第二主角',
+                    },
+                    {
+                        'id': c1['id'],
+                        'name': '林月（精修）',
+                        'outfit': 'crimson battle kimono',
+                    },
+                ],
+            })
+            self.assertEqual(batch_resp.status_code, 201, batch_resp.text)
+            b_data = batch_resp.json()
+            self.assertTrue(b_data['ok'])
+            self.assertEqual(b_data['count'], 2)
+
+            listed = (await client.get('/api/studio/characters')).json()
+            self.assertEqual(len(listed), 2)
+            by_id = {x['id']: x for x in listed}
+            self.assertEqual(by_id['local-char-guchen']['ref_image_id'], ref_img['id'])
+            self.assertEqual(by_id['local-char-guchen']['tags'], ['男主', '剑客'])
+            # Upsert preserved c1's appearance while updating name & outfit
+            self.assertEqual(by_id[c1['id']]['name'], '林月（精修）')
+            self.assertEqual(by_id[c1['id']]['outfit'], 'crimson battle kimono')
+            self.assertEqual(len(by_id[c1['id']]['appearance']), 500)
+            # Sorted newest first
+            self.assertGreaterEqual(listed[0]['updated_at'], listed[1]['updated_at'])
+
+            # 4. PATCH partial update & 404 on missing ID
+            missing_patch = await client.patch('/api/studio/characters/non-existent-char', json={'notes': 'x'})
+            self.assertEqual(missing_patch.status_code, 404)
+
+            patched = await client.patch('/api/studio/characters/local-char-guchen', json={
+                'notes': '更新后备注',
+                'tags': ['白大衣', '冷静'],
+            })
+            self.assertEqual(patched.status_code, 200)
+            self.assertEqual(patched.json()['notes'], '更新后备注')
+            self.assertEqual(patched.json()['name'], '顾沉')
+            self.assertEqual(patched.json()['tags'], ['白大衣', '冷静'])
+
+            # 5. DELETE character
+            del_res = await client.delete('/api/studio/characters/local-char-guchen')
+            self.assertEqual(del_res.status_code, 200)
+            self.assertEqual(del_res.json(), {'ok': True})
+            after_del = (await client.get('/api/studio/characters')).json()
+            self.assertEqual([x['id'] for x in after_del], [c1['id']])
+
+            # 6. Enriched /api/studio/versions with note + summary counts + legacy row fallback
+            ver_resp = await client.post('/api/studio/versions', json={
+                'project': '星屑企划',
+                'chapter': '第1话',
+                'pipelineId': 'doujinshi',
+                'note': '初版分镜与对白归档 ' + ('备' * 200),
+                'script': '林月拔刀迎敌。',
+                'characters': [
+                    {'name': '林月', 'appearance': 'silver hair'},
+                    {'name': '', 'appearance': 'dark cloak figure'},
+                    {'name': '   ', 'appearance': ''},
+                ],
+                'shots': [{'id': 's1'}, {'id': 's2'}, {'id': 's3'}],
+                'panelSlots': [
+                    {'imageId': ref_img['id'], 'text': ''},
+                    {'imageId': '', 'text': '破！'},
+                    {'imageId': '', 'text': '   '},
+                ],
+            })
+            self.assertEqual(ver_resp.status_code, 201, ver_resp.text)
+            saved_ver = ver_resp.json()
+            self.assertLessEqual(len(saved_ver['note']), 160)
+            self.assertEqual(saved_ver['character_count'], 2)
+            self.assertEqual(saved_ver['shot_count'], 3)
+            self.assertEqual(saved_ver['filled_panel_count'], 2)
+
+            # Seed an older legacy studio_versions record without precomputed counts/note
+            legacy_row = self.db.save('studio_versions', {
+                'project': '旧版漫画项目',
+                'chapter': '旧章',
+                'pipeline': 'comic',
+                'draft': {
+                    'project': '旧版漫画项目',
+                    'pipelineId': 'comic',
+                    'script': '旧稿',
+                    'characters': [{'name': '旧主角', 'appearance': ''}],
+                    'shots': [{'id': 'old-1'}],
+                    'panelSlots': [{'imageId': 'img-old-1'}, {'imageId': '', 'text': ''}],
+                },
+            })
+
+            ver_list = (await client.get('/api/studio/versions')).json()
+            ver_map = {v['id']: v for v in ver_list}
+            self.assertEqual(ver_map[saved_ver['id']]['character_count'], 2)
+            self.assertEqual(ver_map[saved_ver['id']]['shot_count'], 3)
+            self.assertEqual(ver_map[saved_ver['id']]['filled_panel_count'], 2)
+            self.assertTrue(ver_map[saved_ver['id']]['note'].startswith('初版分镜与对白归档'))
+
+            self.assertEqual(ver_map[legacy_row['id']]['note'], '')
+            self.assertEqual(ver_map[legacy_row['id']]['character_count'], 1)
+            self.assertEqual(ver_map[legacy_row['id']]['shot_count'], 1)
+            self.assertEqual(ver_map[legacy_row['id']]['filled_panel_count'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

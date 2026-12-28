@@ -8,6 +8,7 @@ import DrawGenerationParamsSection from '../components/draw/DrawGenerationParams
 import LoraMountPanel from '../components/draw/LoraMountPanel';
 import WorkflowCustomParamsPanel from '../components/draw/WorkflowCustomParamsPanel';
 import DrawStickyFooter, { DrawRightFolds } from '../components/draw/DrawStickyFooter';
+import DrawRecentStrip from '../components/draw/DrawRecentStrip';
 import DrawModalsHost from '../components/draw/DrawModalsHost';
 import { useDrawWorkflowActions, TRANSIENT_WORKFLOW_KEYS } from '../components/draw/useDrawWorkflowActions';
 import {
@@ -307,6 +308,17 @@ export default function Draw({
         cancelPendingAutoGen={cancelPendingAutoGen}
       />
 
+      <DrawRecentStrip
+        tasks={tasks}
+        activeTasks={activeTasks}
+        setParams={setParams}
+        onInvalidateEpoch={invalidateEpoch}
+        onOpenUpscale={() => setUpscaleOpen(true)}
+        onOpenStudio={setStudioOpen}
+        navigate={navigate}
+        setNotice={setNotice}
+      />
+
       <div className="draw-layout">
         <div className="stack">
           <DrawWorkflowSection
@@ -470,6 +482,7 @@ export default function Draw({
       />
 
       <DrawModalsHost
+        tasks={tasks}
         params={p}
         setParams={setParams}
         set={set}

@@ -36,6 +36,7 @@ GOOGLE_DRIVE_ABOUT_URL = 'https://www.googleapis.com/drive/v3/about'
 
 DEFAULT_MANUAL_REDIRECT_URI = 'http://127.0.0.1:8765/callback'
 ADC_REDIRECT_URI = 'https://sdk.cloud.google.com/applicationdefaultauthcode.html'
+LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
 FLOW_TTL_SECONDS = 900
 MAX_PENDING_FLOWS = 64
 
@@ -135,6 +136,26 @@ def extract_code_and_state(code_or_url: str) -> tuple[str, str | None]:
         states = params.get('state') or []
         return codes[0].strip(), (states[0].strip() if states else None)
     return raw, None
+
+
+def extract_request_host(request) -> str:
+    """Extract lowercase hostname (without port or IPv6 brackets) from a FastAPI/Starlette Request."""
+    if request is None:
+        return ''
+    headers = getattr(request, 'headers', {}) or {}
+    raw_host = headers.get('x-forwarded-host') or headers.get('host') or getattr(getattr(request, 'url', None), 'netloc', '')
+    netloc = str(raw_host or '').split(',')[0].strip()
+    if not netloc:
+        return ''
+    try:
+        parsed_host = urlsplit(f'//{netloc}').hostname
+        if parsed_host:
+            return parsed_host.strip().lower()
+    except ValueError:
+        pass
+    if netloc.startswith('[') and ']' in netloc:
+        return netloc[1:netloc.index(']')].strip().lower()
+    return netloc.split(':', 1)[0].strip().lower()
 
 
 def resolve_callback_url(request, purpose: str) -> str:
@@ -866,16 +887,129 @@ class OAuthFlowManager:
             result['label'] = self._account_label(aid, rec)
         return result
 
+    def _resolve_drive_scope_mode(self, request=None, drive_status: dict | None = None) -> str:
+        raw = ''
+        if request is not None:
+            qp = getattr(request, 'query_params', None) or {}
+            raw = str(qp.get('drive_scope_mode') or qp.get('scope_mode') or '').strip().lower()
+        if not raw:
+            for adapter in (self.drive, self.runtime):
+                settings_fn = getattr(adapter, 'settings', None)
+                if callable(settings_fn):
+                    try:
+                        cfg = settings_fn() or {}
+                    except Exception:
+                        cfg = {}
+                    if isinstance(cfg, dict) and cfg.get('drive_scope_mode'):
+                        raw = str(cfg['drive_scope_mode']).strip().lower()
+                        break
+        if raw in ('drive.file', 'drive_file'):
+            return 'drive.file'
+        if raw in ('full', 'drive'):
+            return 'full'
+
+        scopes = (drive_status or {}).get('scopes') or []
+        if 'https://www.googleapis.com/auth/drive.file' in scopes and 'https://www.googleapis.com/auth/drive' not in scopes:
+            return 'drive.file'
+        if 'https://www.googleapis.com/auth/drive' in scopes:
+            return 'full'
+        return 'drive.file'
+
+    def deployment_hint(
+        self,
+        request=None,
+        *,
+        colab_cb: str | None = None,
+        drive_cb: str | None = None,
+        drive_status: dict | None = None,
+    ) -> dict:
+        host = extract_request_host(request)
+        is_remote_host = bool(host) and (host not in LOOPBACK_HOSTS)
+        effective_colab_cb = colab_cb or resolve_callback_url(request, 'colab')
+        effective_drive_cb = drive_cb or resolve_callback_url(request, 'drive')
+
+        colab_aid = self._resolve_account_id('colab', None)
+        drive_client = self._resolve_client('drive', None, None)
+        colab_client = self._resolve_client('colab', None, colab_aid)
+
+        drive_web_matched = bool(
+            drive_client.get('client_kind') == 'web'
+            and effective_drive_cb
+            and effective_drive_cb in (drive_client.get('redirect_uris') or [])
+        )
+        colab_web_matched = bool(
+            colab_client.get('client_kind') == 'web'
+            and effective_colab_cb
+            and effective_colab_cb in (colab_client.get('redirect_uris') or [])
+        )
+
+        drive_scope_mode = self._resolve_drive_scope_mode(request, drive_status=drive_status)
+        drive_supports_device = drive_scope_mode == 'drive.file'
+
+        if drive_web_matched:
+            drive_recommended_mode = 'web_callback'
+        elif is_remote_host:
+            drive_recommended_mode = 'device' if drive_supports_device else 'loopback_paste'
+        else:
+            drive_recommended_mode = 'loopback'
+
+        if colab_web_matched:
+            colab_recommended_mode = 'web_callback'
+        elif is_remote_host:
+            colab_recommended_mode = 'loopback_paste'
+        else:
+            colab_recommended_mode = 'loopback'
+
+        if not is_remote_host:
+            if drive_web_matched or colab_web_matched:
+                reason = '本机访问且已匹配 Web 客户端回调地址，可直接通过浏览器回调完成授权。'
+            else:
+                reason = '当前为本机回环访问（localhost / 127.0.0.1），点击一键授权将通过本地临时端口自动完成回调。'
+        elif drive_web_matched and colab_web_matched:
+            reason = f'远程域名/主机 ({host}) 已匹配 Web OAuth 回调地址，Drive 与 Colab 均可直接网页回调登录。'
+        elif drive_supports_device:
+            reason = (
+                f'检测到远程访问环境 ({host})：Drive 隔离模式 (drive.file) 推荐使用免回调设备码授权；'
+                'Colab 或完整云盘请使用桌面客户端并粘贴跳转后的 http://127.0.0.1 回调链接完成绑定。'
+            )
+        else:
+            reason = (
+                f'检测到远程访问环境 ({host}) 且使用完整 Drive 权限：点击打开 Google 登录后，'
+                '复制浏览器跳转的 http://127.0.0.1 完整地址粘贴回页面即可完成绑定（或切回 drive.file 使用设备码）。'
+            )
+
+        return {
+            'host': host or '127.0.0.1',
+            'is_remote_host': is_remote_host,
+            'drive_scope_mode': drive_scope_mode,
+            'drive_supports_device': drive_supports_device,
+            'web_callback_matched': {
+                'drive': drive_web_matched,
+                'colab': colab_web_matched,
+            },
+            'drive_recommended_mode': drive_recommended_mode,
+            'colab_recommended_mode': colab_recommended_mode,
+            'reason': reason,
+        }
+
     def all_status(self, request=None) -> dict:
         colab_cb = resolve_callback_url(request, 'colab')
         drive_cb = resolve_callback_url(request, 'drive')
         base_oauth = self._adapter('colab').oauth
+        colab_st = self.status('colab', callback_url=colab_cb)
+        drive_st = self.status('drive', callback_url=drive_cb)
         return {
-            'colab': self.status('colab', callback_url=colab_cb),
-            'drive': self.status('drive', callback_url=drive_cb),
+            'colab': colab_st,
+            'drive': drive_st,
             'active_colab_account': base_oauth.active_account_id,
             'colab_accounts': self.colab_accounts(callback_url=colab_cb),
             'shared_client': self.shared_client_status(),
+            'deployment_hint': self.deployment_hint(
+                request,
+                colab_cb=colab_cb,
+                drive_cb=drive_cb,
+                drive_status=drive_st,
+            ),
         }
 
     def _build_pkce_flow_response(

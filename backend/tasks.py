@@ -236,7 +236,7 @@ class Tasks:
             log.exception("Task event subscriber failed")
         return row
 
-    async def submit(self, params):
+    async def submit(self, params, *, task_id=None):
         if not isinstance(params, dict):
             raise WorkflowError("任务参数应为对象")
         p = copy.deepcopy(params)
@@ -312,7 +312,7 @@ class Tasks:
         built = self.workflows.build(defaults, models=models)
         # JSON round-trip guarantees DB-safe snapshot and isolates caller mutation.
         snapshot = json.loads(json.dumps(built["params"]))
-        row = {"id": uuid.uuid4().hex, "status": "queued", "progress": 0,
+        row = {"id": task_id or uuid.uuid4().hex, "status": "queued", "progress": 0,
                "params": snapshot, "media_kind": self._task_media_kind(snapshot, built["prompt"]),
                "results": [], "error": None, "created_at": now(),
                "prompt": built["prompt"], "workflow_hash": built["workflow_hash"],

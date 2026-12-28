@@ -264,6 +264,7 @@ async def lifespan(app: FastAPI):
     from .drive import Drive
     from .runtime import Runtime
     from .tasks import Tasks
+    from .routers.comic_routes import runs as comic_runs
     from .workflows import WorkflowStore
 
     cu_ledger = llm_runtime = oauth_flows = model_downloader = None
@@ -285,6 +286,7 @@ async def lifespan(app: FastAPI):
         await ext_manager.startup()
     tasks = Tasks(db, runtime, comfy, drive, workflows, emit, gallery=gallery, sync_model=sync_model)
     await tasks.start()
+    comic_runs.restore()
     watchdog = spawn(idle_watchdog())
     yield
     if ext_manager is not None:
@@ -296,6 +298,7 @@ async def lifespan(app: FastAPI):
         task.cancel()
     if sync_tasks:
         await asyncio.gather(*sync_tasks.values(), return_exceptions=True)
+    await comic_runs.close()
     await tasks.stop()
     if oauth_flows and hasattr(oauth_flows, 'aclose'):
         await oauth_flows.aclose()

@@ -33,6 +33,7 @@ def include_domain_routers(app: FastAPI) -> None:
     from .tasks_workflows_routes import router as tasks_workflows_router
     from .gallery_routes import router as gallery_router
     from .manga_routes import router as manga_router
+    from .comic_routes import router as comic_router
     from .openai_compat import router as openai_compat_router
 
     app.include_router(auth_settings_router)
@@ -44,4 +45,5 @@ def include_domain_routers(app: FastAPI) -> None:
     app.include_router(tasks_workflows_router)
     app.include_router(gallery_router)
     app.include_router(manga_router)
+    app.include_router(comic_router)
     app.include_router(openai_compat_router)

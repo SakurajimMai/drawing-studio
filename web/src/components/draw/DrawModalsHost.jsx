@@ -27,6 +27,7 @@ export default function DrawModalsHost({
   baseModels,
   currentModel,
   workflows,
+  tasks = [],
   runtime,
   llmRuntime,
   galleryProjects,
@@ -193,6 +194,7 @@ export default function DrawModalsHost({
           baseParams={p}
           models={models}
           workflows={workflows}
+          tasks={tasks}
           galleryProjects={galleryProjects}
           refreshProjects={refreshProjects}
           refresh={refresh}

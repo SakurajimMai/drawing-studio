@@ -23,7 +23,7 @@ _SLIM_PARAM_KEYS = (
     'region_left_prompt', 'region_right_prompt', 'region_split', 'regions',
     'template_id', 'tone_mode', 'reading_order',
     'page', 'page_number', 'title', 'chapter', 'chapter_label', 'series', 'source_filename',
-    'studio_shot_id', 'studio_frame',
+    'studio_shot_id', 'studio_frame', 'studio_comic_id',
 )
 
 _CARD_KEYS = (

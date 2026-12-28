@@ -58,6 +58,8 @@
 
 ## Creative Studio (Comic · Doujinshi · AI Short Drama)
 
+**[Automatic multi-page comics](docs/automatic-comics.md)** are available in both the Comic and Doujinshi workshops. Pick a cast, style and reading direction, then preview the storyboard or start production. The server queues missing panels, typesets pages and publishes each finished chapter to the bookshelf. You can pause and resume, replace individual panels with gallery images, redraw one frame, and download a CBZ. Editing dialogue alone reuses the existing artwork.
+
 Open **Creative Studio** from the Draw header for a guided 4-stage production pipeline (storyboarding, screentone typesetting, and `.cbz` packaging run locally at **0 CU** even while GPUs are off):
 
 | Stage | Capabilities & Dedicated Workflows |

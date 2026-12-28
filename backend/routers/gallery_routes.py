@@ -12,6 +12,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
+from ..civitai import read_json_dict
 from ..gallery import normalize_project_name, record_project
 from . import get_main
 
@@ -205,6 +206,18 @@ async def gallery_batch(request: Request):
     return {'ok': True}
 
 
+@router.post('/api/gallery/delete-impact')
+async def gallery_delete_impact(request: Request):
+    body = await read_json_dict(request)
+    raw_ids = body.get('ids')
+    if raw_ids is None:
+        raw_ids = []
+    elif not isinstance(raw_ids, list):
+        raise HTTPException(400, 'ids 必须是数组')
+    books = _collect_delete_impact_books(raw_ids)
+    return {'affected': bool(books), 'books': books}
+
+
 @router.post('/api/gallery/concat')
 async def concat_gallery_videos(request: Request):
     from ..workflows import parse_video_crf
@@ -345,14 +358,28 @@ async def retry_archive(image_id: str):
     return await get_main().gallery.retry_archive(_require_gallery_row(image_id))
 
 
-def _guard_book_pages(ids):
-    selected = set(ids)
-    affected = []
+def _collect_delete_impact_books(ids) -> list[dict]:
+    selected = {str(x).strip() for x in (ids or []) if str(x if x is not None else '').strip()}
+    if not selected:
+        return []
+    books = []
     for book in get_main().db.list('manga_books'):
         slots = [f'P{n:02}' for n, pid in enumerate(book.get('page_ids') or [], 1) if pid in selected]
         if slots:
-            affected.append(f"《{book['title']}》{'、'.join(slots)}")
-    if affected:
+            books.append({
+                'id': book['id'],
+                'title': book.get('title') or '未命名漫画',
+                'series': book.get('series') or '',
+                'chapter_label': book.get('chapter_label') or '',
+                'slots': slots,
+            })
+    return books
+
+
+def _guard_book_pages(ids):
+    books = _collect_delete_impact_books(ids)
+    if books:
+        affected = [f"《{b['title']}》{'、'.join(b['slots'])}" for b in books]
         raise HTTPException(409, '删除会造成以下刊物缺页：\n' + '\n'.join(affected))
 
 

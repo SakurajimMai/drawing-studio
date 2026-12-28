@@ -3,6 +3,7 @@ import {
   Search, Heart, Upload, Download, Trash2, Check, Maximize2, Copy, Play,
   RefreshCw, ArrowUpRight, SlidersHorizontal, Film, Folder, FolderPlus, Pencil,
   ChevronDown, ChevronUp, CloudDownload, BookOpen, BookPlus, Images,
+  AlertTriangle, Volume2, VolumeX,
 } from 'lucide-react';
 import { api, post, patch, remove, enc, download, saveBlobDownload } from '../api';
 import { Button, IconButton, Field, Empty, ErrorBox, Modal, words, Fold, PaginationBar, loadStoredJson } from '../ui';
@@ -14,6 +15,10 @@ import {
   normalizeGalleryResponse,
   projectLabel,
 } from '../galleryPagination';
+import {
+  formatVideoSpecMeta,
+  parseFallbackDeleteImpactError,
+} from '../workbenchHelpers';
 
 const readStoredLimit = () => {
   try {
@@ -84,6 +89,11 @@ export default function Gallery({
   const [batchTags, setBatchTags] = useState('');
   const [concatTrim, setConcatTrim] = useState(5);
   const [projectsExpanded, setProjectsExpanded] = useState(false);
+  const [deleteConfirmModal, setDeleteConfirmModal] = useState(null); // null | { ids: string[], affected: boolean, books: array, fromDetail: boolean }
+  const [pinnedVideoId, setPinnedVideoId] = useState('');
+  const [hoveredVideoId, setHoveredVideoId] = useState('');
+  const [suppressedHoverId, setSuppressedHoverId] = useState('');
+  const [videoMuted, setVideoMuted] = useState(true);
 
   const projectChipsRef = useRef(null);
 
@@ -278,20 +288,100 @@ export default function Gallery({
     return next;
   };
 
+  const requestDeleteConfirmation = useCallback(async (targetIds, { fromDetail = false } = {}) => {
+    const cleanIds = Array.from(new Set((Array.isArray(targetIds) ? targetIds : []).filter(Boolean)));
+    if (!cleanIds.length) return;
+    setBusy(true);
+    setError('');
+    try {
+      let impact = { affected: false, books: [] };
+      try {
+        const res = await post('/api/gallery/delete-impact', { ids: cleanIds });
+        if (res && typeof res === 'object') {
+          impact = {
+            affected: Boolean(res.affected && Array.isArray(res.books) && res.books.length > 0),
+            books: Array.isArray(res.books) ? res.books : [],
+          };
+        }
+      } catch {
+        // Fallback: if delete-impact endpoint is unreachable, confirm modal still opens and 409 fallback catches manga impact
+      }
+      setDeleteConfirmModal({
+        ids: cleanIds,
+        affected: impact.affected,
+        books: impact.books,
+        fromDetail,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const executeConfirmedDelete = async () => {
+    if (!deleteConfirmModal?.ids?.length) return;
+    const { ids: targetIds, affected, fromDetail } = deleteConfirmModal;
+    setBusy(true);
+    setError('');
+    try {
+      if (fromDetail && targetIds.length === 1) {
+        const path = `/api/gallery/${enc(targetIds[0])}`;
+        try {
+          await remove(affected ? `${path}?confirm_manga=true` : path);
+        } catch (err) {
+          const parsed409 = !affected ? parseFallbackDeleteImpactError(err.message) : null;
+          if (parsed409) {
+            setDeleteConfirmModal({ ids: targetIds, affected: true, books: parsed409.books, fromDetail: true });
+            return;
+          }
+          throw err;
+        }
+        closeDetail();
+      } else {
+        try {
+          await post('/api/gallery/batch', {
+            ids: targetIds,
+            action: 'delete',
+            ...(affected ? { confirm_manga: true } : {}),
+          });
+        } catch (err) {
+          const parsed409 = !affected ? parseFallbackDeleteImpactError(err.message) : null;
+          if (parsed409) {
+            setDeleteConfirmModal({ ids: targetIds, affected: true, books: parsed409.books, fromDetail: false });
+            return;
+          }
+          throw err;
+        }
+        setSelected(prev => prev.filter(id => !targetIds.includes(id)));
+      }
+      setDeleteConfirmModal(null);
+      window.dispatchEvent(new Event('studio:gallery-changed'));
+      window.dispatchEvent(new Event('studio:gallery-dirty'));
+      await refreshProjects?.();
+      await refreshMangaCounts();
+      await load();
+      setNotice(
+        affected
+          ? `已删除 ${targetIds.length} 项作品，并在关联刊物中保留缺页标记`
+          : `已删除 ${targetIds.length} 项作品`,
+      );
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const batch = async (action, value) => {
+    if (action === 'delete') {
+      await requestDeleteConfirmation(selected, { fromDetail: false });
+      return;
+    }
     setBusy(true);
     setError('');
     try {
       const payload = { ids: selected, action, value };
-      try {
-        await post('/api/gallery/batch', payload);
-      } catch (err) {
-        if (action !== 'delete' || !err.message.startsWith('删除会造成')) throw err;
-        if (!confirm(err.message + '\n确认仍然删除全部选中作品？')) return;
-        await post('/api/gallery/batch', { ...payload, confirm_manga: true });
-      }
-      if (action === 'delete') window.dispatchEvent(new Event('studio:gallery-changed'));
-      if (action === 'project' || action === 'album' || action === 'delete') {
+      await post('/api/gallery/batch', payload);
+      if (action === 'project' || action === 'album') {
         await refreshProjects?.();
       }
       setSelected([]);
@@ -672,9 +762,7 @@ export default function Gallery({
             </Button>
             <Button
               disabled={!selected.length || busy}
-              onClick={() => {
-                if (confirm(`永久删除选中的 ${selected.length} 项作品及 Drive 文件？`)) batch('delete');
-              }}
+              onClick={() => requestDeleteConfirmation(selected, { fromDetail: false })}
             >
               <Trash2 size={15} />
               删除
@@ -727,42 +815,136 @@ export default function Gallery({
         </Empty>
       ) : (
         <div className="gallery-grid">
-          {items.map(i => (
-            <article className="gallery-tile" key={i.id}>
-              <button
-                className="gallery-image"
-                onClick={() => (selecting ? setSelected(s => (s.includes(i.id) ? s.filter(v => v !== i.id) : [...s, i.id])) : open(i.id, i))}
-                aria-label={selecting ? '选择作品' : '打开作品详情'}
+          {items.map(i => {
+            const vid = isVideo(i);
+            const isPinned = vid && !selecting && pinnedVideoId === i.id;
+            const isHoverPlaying =
+              vid && !selecting && hoveredVideoId === i.id && suppressedHoverId !== i.id;
+            const inlinePlaying = isPinned || isHoverPlaying;
+            const specMeta = vid ? formatVideoSpecMeta(i) : '';
+            return (
+              <article
+                className={`gallery-tile ${vid ? 'is-video-tile' : ''}`.trim()}
+                key={i.id}
+                onPointerEnter={e => {
+                  if (vid && !selecting && e.pointerType === 'mouse') {
+                    setHoveredVideoId(i.id);
+                  }
+                }}
+                onPointerLeave={e => {
+                  if (vid && e.pointerType === 'mouse') {
+                    setHoveredVideoId(prev => (prev === i.id ? '' : prev));
+                    setSuppressedHoverId(prev => (prev === i.id ? '' : prev));
+                  }
+                }}
               >
-                <img src={i.thumbnail_url || i.url} alt={i.params?.prompt || '作品预览'} loading="lazy" width={i.width || 512} height={i.height || 768} />
-              </button>
-              {isVideo(i) && (
-                <span className="video-tile-badge">
-                  ▶ {i.duration ? `${Number(i.duration).toFixed(1)}s` : '视频'}
-                </span>
-              )}
-              {selecting ? (
-                <span className={`select-check ${selected.includes(i.id) ? 'checked' : ''}`}>
-                  <Check size={16} />
-                </span>
-              ) : (
                 <button
-                  className={`image-favorite ${i.favorite ? 'filled' : ''}`}
-                  aria-label={i.favorite ? '取消收藏作品' : '收藏作品'}
-                  onClick={async () => {
-                    try {
-                      await update(i.id, { favorite: !i.favorite });
-                    } catch (e) {
-                      setError(e.message);
-                    }
-                  }}
+                  className="gallery-image"
+                  onClick={() => (selecting ? setSelected(s => (s.includes(i.id) ? s.filter(v => v !== i.id) : [...s, i.id])) : open(i.id, i))}
+                  aria-label={selecting ? '选择作品' : '打开作品详情'}
                 >
-                  <Heart size={18} />
+                  {inlinePlaying ? (
+                    <video
+                      className="gallery-video-inline"
+                      src={i.media_url || `/api/gallery/${enc(i.id)}/media`}
+                      poster={i.thumbnail_url}
+                      autoPlay
+                      loop
+                      playsInline
+                      muted={videoMuted}
+                    />
+                  ) : (
+                    <img src={i.thumbnail_url || i.url} alt={i.params?.prompt || '作品预览'} loading="lazy" width={i.width || 512} height={i.height || 768} />
+                  )}
                 </button>
-              )}
-              {i.archive_status === 'retry' && <span className="archive-badge">Drive 待重试</span>}
-            </article>
-          ))}
+
+                {vid && !selecting && (
+                  <div className="video-card-controls">
+                    <button
+                      type="button"
+                      className={`video-mini-ctrl ${isPinned ? 'is-playing' : ''}`}
+                      aria-label={isPinned ? '停止固定预览' : '固定卡片视频速览'}
+                      aria-pressed={isPinned}
+                      onClick={e => {
+                        e.stopPropagation();
+                        if (isPinned) {
+                          setPinnedVideoId('');
+                          setHoveredVideoId(prev => (prev === i.id ? '' : prev));
+                          setSuppressedHoverId(i.id);
+                        } else {
+                          setPinnedVideoId(i.id);
+                          setSuppressedHoverId('');
+                        }
+                      }}
+                    >
+                      <Play size={11} />
+                      <span>{isPinned ? '停止' : isHoverPlaying ? '固定' : '速览'}</span>
+                    </button>
+                    {inlinePlaying && (
+                      <button
+                        type="button"
+                        className="video-mini-ctrl"
+                        aria-label={videoMuted ? '取消静音预览' : '静音预览'}
+                        onClick={e => {
+                          e.stopPropagation();
+                          setVideoMuted(m => !m);
+                        }}
+                      >
+                        {videoMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="video-mini-ctrl"
+                      aria-label="带入绘图与视频工作台"
+                      title="带入视频续写或绘图工作台"
+                      onClick={e => {
+                        e.stopPropagation();
+                        if (continueVideo) {
+                          continueVideo(i);
+                        } else if (reuse) {
+                          reuse({ ...(i.params || {}), project: i.project || i.album || '' });
+                        } else {
+                          navigate?.('draw');
+                        }
+                      }}
+                    >
+                      <ArrowUpRight size={12} />
+                      <span>工作台</span>
+                    </button>
+                  </div>
+                )}
+
+                {vid && (
+                  <div className="video-meta-stack">
+                    <span className="video-spec-pill is-tag">VIDEO</span>
+                    {specMeta && <span className="video-spec-pill">{specMeta}</span>}
+                  </div>
+                )}
+
+                {selecting ? (
+                  <span className={`select-check ${selected.includes(i.id) ? 'checked' : ''}`}>
+                    <Check size={16} />
+                  </span>
+                ) : (
+                  <button
+                    className={`image-favorite ${i.favorite ? 'filled' : ''}`}
+                    aria-label={i.favorite ? '取消收藏作品' : '收藏作品'}
+                    onClick={async () => {
+                      try {
+                        await update(i.id, { favorite: !i.favorite });
+                      } catch (e) {
+                        setError(e.message);
+                      }
+                    }}
+                  >
+                    <Heart size={18} />
+                  </button>
+                )}
+                {i.archive_status === 'retry' && <span className="archive-badge">Drive 待重试</span>}
+              </article>
+            );
+          })}
         </div>
       )}
 
@@ -806,23 +988,91 @@ export default function Gallery({
           submit={submit}
           onUpscale={() => { setUpscale(detail); closeDetail(); }}
           onVideoUpscale={() => { setVideoUpscale(detail); closeDetail(); }}
-          onDelete={async () => {
-            const path = `/api/gallery/${enc(detail.id)}`;
-            try {
-              await remove(path);
-            } catch (err) {
-              if (!err.message.startsWith('删除会造成')) throw err;
-              if (!confirm(err.message + '\n确认仍然删除？')) return;
-              await remove(path + '?confirm_manga=true');
-            }
-            window.dispatchEvent(new Event('studio:gallery-changed'));
-            closeDetail();
-            await refreshProjects?.();
-            await load();
-          }}
+          navigate={navigate}
+          onRequestDelete={() => requestDeleteConfirmation([detail.id], { fromDetail: true })}
           open={open}
           setNotice={setNotice}
         />
+      )}
+      {deleteConfirmModal && (
+        <Modal
+          title={deleteConfirmModal.affected ? '刊物缺页保护确认' : '确认永久删除作品'}
+          onClose={() => {
+            if (!busy) setDeleteConfirmModal(null);
+          }}
+        >
+          <div className="stack">
+            {deleteConfirmModal.affected ? (
+              <>
+                <div className="delete-impact-banner" role="alert">
+                  <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <div>
+                    <strong>检测到关联漫画 / 同人志刊物受影响</strong>
+                    <p className="small" style={{ marginTop: '3px' }}>
+                      即将删除的 {deleteConfirmModal.ids.length} 项原图正在被以下{' '}
+                      {deleteConfirmModal.books.length} 本成册刊物引用。删除原图后，这些刊物不会解散，但会在对应页位产生缺页标记。
+                    </p>
+                  </div>
+                </div>
+
+                <div className="delete-impact-list" role="list">
+                  {deleteConfirmModal.books.map(b => (
+                    <div key={b.id} className="delete-impact-book" role="listitem">
+                      <div className="delete-impact-book-head">
+                        <span>《{b.title}》</span>
+                        {b.series && <span className="manga-vol-chip">{b.series}</span>}
+                        {b.chapter_label && <span className="manga-vol-chip">{b.chapter_label}</span>}
+                      </div>
+                      <div className="delete-impact-slots">
+                        <span>受影响页位：</span>
+                        {(b.slots || []).map(slot => (
+                          <span key={slot} className="delete-slot-chip">
+                            {slot}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="row between wrap" style={{ gap: '8px' }}>
+                  <Button disabled={busy} onClick={() => setDeleteConfirmModal(null)}>
+                    取消保留
+                  </Button>
+                  <Button
+                    primary
+                    className="btn-danger-solid"
+                    disabled={busy}
+                    onClick={executeConfirmedDelete}
+                  >
+                    <Trash2 size={14} />
+                    {busy ? '正在删除…' : '确认删除并保留缺页标记'}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="small" style={{ lineHeight: 1.6 }}>
+                  确定永久删除选中的 <strong>{deleteConfirmModal.ids.length}</strong> 项作品及对应归档文件吗？删除后不可恢复。
+                </p>
+                <div className="row between wrap" style={{ gap: '8px' }}>
+                  <Button disabled={busy} onClick={() => setDeleteConfirmModal(null)}>
+                    取消保留
+                  </Button>
+                  <Button
+                    primary
+                    className="btn-danger-solid"
+                    disabled={busy}
+                    onClick={executeConfirmedDelete}
+                  >
+                    <Trash2 size={14} />
+                    {busy ? '正在删除…' : '确认永久删除'}
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        </Modal>
       )}
       {upscale && <UpscaleModal image={upscale} models={models} workflows={workflows} runtime={runtime} value={{ ...baseUpscale, enabled: true, mode: 'fast' }} onClose={() => setUpscale(null)} submit={submit} />}
       {videoUpscale && <VideoSeedVR2Modal video={videoUpscale} runtime={runtime} models={models} onClose={() => setVideoUpscale(null)} submit={submit} />}
@@ -868,7 +1118,8 @@ function ImageDetail({
   submit,
   onUpscale,
   onVideoUpscale,
-  onDelete,
+  navigate,
+  onRequestDelete,
   open,
   setNotice,
 }) {
@@ -941,6 +1192,12 @@ function ImageDetail({
       )}
       <div className="detail-actions">
         <Button primary disabled={busy} onClick={() => { reuse({ ...p, project: i.project || i.album || p.project || '' }); onClose(); }}><Copy size={15} />复用参数</Button>
+        {video && navigate && (
+          <Button disabled={busy} onClick={() => { reuse({ ...p, project: i.project || i.album || p.project || '' }); onClose(); }}>
+            <Film size={15} />
+            前往视频工作台
+          </Button>
+        )}
         {video && continueVideo && <Button disabled={busy} onClick={() => { continueVideo(i); onClose(); }}><ArrowUpRight size={15} />尾段续写(路线B)</Button>}
         {video && keyframeFromVideo && (
           <Button
@@ -1037,7 +1294,7 @@ function ImageDetail({
       </Fold>
 
       <div className="row end mt">
-        <Button disabled={busy} onClick={() => { if (confirm('永久删除该作品及 Drive 文件？')) act(onDelete); }}>
+        <Button disabled={busy} onClick={() => onRequestDelete?.()}>
           <Trash2 size={15} />
           删除作品
         </Button>

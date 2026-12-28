@@ -23,6 +23,17 @@ import {
   saveMangaReadingProgress,
   sortMangaPages,
 } from './mangaUtils.js';
+import {
+  buildSeriesCollections,
+  computeWebtoonProgressState,
+  formatVideoSpecMeta,
+  normalizeBookmarkEntries,
+  parseFallbackDeleteImpactError,
+  readRichBookmarksForBook,
+  resolveBookSerializationStatus,
+  resolveInitialReadingMode,
+  saveRichBookmarksForBook,
+} from './workbenchHelpers.js';
 import { demoApi, resetDemoState } from './demoApi.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -320,4 +331,166 @@ test('sortMangaPages, Chinese numeral chapter ordering, and explicit params.page
     { id: 'c1', chapter_label: '第一幕', created_at: '2026-12-26T04:00:00Z' },
   ];
   assert.deepEqual([...chapters].sort(compareChapterOrder).map(c => c.id), ['c1', 'c2', 'c3', 'c10']);
+});
+
+test('Single-image long webtoons only mark completed when scroll_ratio >= 0.9, never at initial open', () => {
+  assert.equal(resolveInitialReadingMode({ kind: 'webtoon', reading_mode: 'rtl' }), 'webtoon');
+  assert.equal(resolveInitialReadingMode({ kind: 'comic', reading_direction: 'ttb' }), 'webtoon');
+  assert.equal(resolveInitialReadingMode({ kind: 'doujinshi', reading_mode: 'rtl' }), 'rtl');
+
+  // Initial open at scrollTop=0 (or before tall image dimensions expand scrollHeight) must stay completed=false
+  const onOpenUnloaded = computeWebtoonProgressState({
+    pageIndex: 0,
+    totalPages: 1,
+    pageOffset: 0,
+    scrollTop: 0,
+    scrollHeight: 800,
+    clientHeight: 800,
+  });
+  assert.equal(onOpenUnloaded.scrollRatio, 0);
+  assert.equal(onOpenUnloaded.completed, false);
+
+  const midScroll = computeWebtoonProgressState({
+    pageIndex: 0,
+    totalPages: 1,
+    scrollTop: 2200,
+    scrollHeight: 5800,
+    clientHeight: 800,
+  });
+  assert.equal(midScroll.scrollRatio, 0.44);
+  assert.equal(midScroll.completed, false);
+
+  const nearEnd = computeWebtoonProgressState({
+    pageIndex: 0,
+    totalPages: 1,
+    scrollTop: 4600,
+    scrollHeight: 5800,
+    clientHeight: 800,
+  });
+  assert.equal(nearEnd.scrollRatio, 0.92);
+  assert.equal(nearEnd.completed, true);
+});
+
+test('Rich bookmarks, series collections, metadata-only auto_sync preservation, and delete-impact preflight work end-to-end', async () => {
+  resetDemoState('/');
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: k => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, v),
+  };
+
+  // Rich bookmarks localStorage + remote newest-wins resolution
+  const pages = [{ id: 'demo-doujin-1' }, { id: 'demo-doujin-2' }, { id: 'demo-doujin-3' }, { id: 'demo-doujin-4' }];
+  const savedLocal = saveRichBookmarksForBook(
+    'demo-manga-vol1',
+    [{ page: 3, scroll_ratio: 0.42, label: '跨页高燃分镜' }, 'demo-doujin-1'],
+    fakeStorage,
+    pages,
+  );
+  assert.equal(savedLocal.length, 2);
+  assert.equal(savedLocal[0].page, 1);
+  assert.equal(savedLocal[1].page, 3);
+  assert.equal(savedLocal[1].label, '跨页高燃分镜');
+
+  const syncedProg = await demoApi('/api/manga/books/demo-manga-vol1/progress', {
+    method: 'PUT',
+    body: JSON.stringify({
+      pageId: 'demo-doujin-3',
+      current_page: 3,
+      total_pages: 4,
+      scroll_ratio: 0.5,
+      completed: false,
+      updatedAt: Date.now() + 5000,
+      bookmarks: [{ page: 2, scroll_ratio: 0.25, label: '伏笔回收', created_at: '2026-12-27T01:00:00Z' }],
+    }),
+  });
+  assert.equal(syncedProg.current_page, 3);
+  assert.equal(syncedProg.bookmarks.length, 1);
+  assert.equal(syncedProg.bookmarks[0].label, '伏笔回收');
+
+  const hydratedAfterProg = await demoApi('/api/manga/demo-manga-vol1');
+  const resolvedBms = readRichBookmarksForBook(hydratedAfterProg, fakeStorage);
+  assert.equal(resolvedBms.length, 1);
+  assert.equal(resolvedBms[0].page, 2);
+  assert.equal(resolvedBms[0].label, '伏笔回收');
+
+  // Create auto_sync chapter 2 and verify metadata-only PATCH keeps auto_sync=true
+  const ch2 = await demoApi('/api/manga', {
+    method: 'POST',
+    body: JSON.stringify({
+      title: '星屑残响 第2话',
+      kind: 'doujinshi',
+      series: '星屑残响',
+      chapter_label: '第2话',
+      project: '星屑残响同人本',
+      serialization_status: 'ongoing',
+      auto_sync: true,
+      page_ids: ['demo-gal-2'],
+    }),
+  });
+  assert.equal(ch2.auto_sync, true);
+  assert.equal(ch2.serialization_status, 'ongoing');
+
+  const metaEdited = await demoApi(`/api/manga/${ch2.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      title: '星屑残响 第2话（精修版）',
+      serialization_status: 'completed',
+    }),
+  });
+  assert.equal(metaEdited.auto_sync, true, 'Metadata-only edit must not disable auto_sync');
+  assert.equal(metaEdited.serialization_status, 'completed');
+  assert.equal(resolveBookSerializationStatus(metaEdited), 'completed');
+
+  // Series collection grouping orders chapters and counts unread chapters accurately
+  const shelf = await demoApi('/api/manga');
+  const groups = buildSeriesCollections(shelf.items, b => (b.id === 'demo-manga-vol1' ? { completed: true } : null));
+  const mainSeries = groups.find(g => g.name === '星屑残响');
+  assert.ok(mainSeries);
+  assert.equal(mainSeries.totalChapters, 2);
+  assert.equal(mainSeries.unreadChapters, 1);
+  assert.equal(mainSeries.serializationStatus, 'completed');
+
+  // Structured Gallery Delete Impact Preflight
+  const impact = await demoApi('/api/gallery/delete-impact', {
+    method: 'POST',
+    body: JSON.stringify({ ids: ['demo-doujin-p1', 'demo-gal-2'] }),
+  });
+  assert.equal(impact.affected, true);
+  assert.equal(impact.books.length, 2);
+  const vol1Impact = impact.books.find(b => b.id === 'demo-manga-vol1');
+  assert.deepEqual(vol1Impact.slots, ['P02']);
+
+  const safeImpact = await demoApi('/api/gallery/delete-impact', {
+    method: 'POST',
+    body: JSON.stringify({ ids: ['non-existent-id'] }),
+  });
+  assert.equal(safeImpact.affected, false);
+  assert.deepEqual(safeImpact.books, []);
+
+  // Fallback 409 parser & video spec formatter
+  const fallbackParsed = parseFallbackDeleteImpactError('删除会造成以下刊物缺页：\n《星屑残响 Vol.1》P02、P04');
+  assert.equal(fallbackParsed?.affected, true);
+  assert.deepEqual(fallbackParsed?.books[0].slots, ['P02', 'P04']);
+  assert.equal(formatVideoSpecMeta({ width: 1280, height: 720, duration: 5, params: { fps: 24 } }), '1280×720 · 24fps · 5.0s');
+
+  // Workbench UX wiring assertions
+  const mainJsx = fs.readFileSync(path.join(ROOT, 'web/src/main.jsx'), 'utf8');
+  assert.ok(
+    mainJsx.indexOf('./workbench-ux.css') > mainJsx.indexOf('./manga-reader.css'),
+    'workbench-ux.css must load right after manga-reader.css',
+  );
+  const drawJsx = fs.readFileSync(path.join(ROOT, 'web/src/pages/Draw.jsx'), 'utf8');
+  assert.match(drawJsx, /tasks=\{tasks\}/);
+  assert.match(drawJsx, /DrawRecentStrip/);
+
+  const galleryJsx = fs.readFileSync(path.join(ROOT, 'web/src/pages/Gallery.jsx'), 'utf8');
+  assert.match(galleryJsx, /\/api\/gallery\/delete-impact/);
+  assert.match(galleryJsx, /确认删除并保留缺页标记/);
+
+  const oauthJsx = fs.readFileSync(path.join(ROOT, 'web/src/components/OAuthPanel.jsx'), 'utf8');
+  assert.match(oauthJsx, /当前为远程访问环境 · 智能授权引导/);
+  assert.match(oauthJsx, /从剪贴板一键读取并完成绑定/);
+
+  resetDemoState('/');
 });

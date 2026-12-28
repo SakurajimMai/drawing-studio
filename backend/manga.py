@@ -17,6 +17,7 @@ from .studio_engine import build_cbz_archive_bytes
 MAX_MANGA_PAGES = 300
 MANGA_KINDS = {'comic', 'doujinshi', 'webtoon'}
 READING_MODES = {'rtl', 'ltr', 'webtoon'}
+SERIALIZATION_STATUSES = {'', 'ongoing', 'completed'}
 MANGA_EXCLUSIVE_MODES = {'studio_compose', 'webtoon_strip', 'manga_page'}
 MANGA_EXCLUSIVE_TAGS = {'漫画拼版', '条漫长图', '漫画专属', '漫画页'}
 MANGA_EXCLUSIVE_WORKFLOWS = {'doujinshi', 'comic', 'manga', 'webtoon'}
@@ -169,9 +170,26 @@ def normalize_manga_kind(value) -> str:
 
 def normalize_reading_mode(value, *, kind: str = 'comic') -> str:
     clean = str(value or '').strip().lower()
+    if clean in {'ttb', 'vertical', 'scroll'}:
+        return 'webtoon'
     if clean in READING_MODES:
         return clean
     return default_reading_mode_for_kind(kind)
+
+
+def normalize_serialization_status(value, *, strict: bool = False) -> str:
+    if value is None:
+        return ''
+    clean = str(value).strip().lower()
+    if clean == 'serial':
+        return 'ongoing'
+    if clean == 'complete':
+        return 'completed'
+    if clean in SERIALIZATION_STATUSES:
+        return clean
+    if strict:
+        raise ValueError('连载状态无效（仅支持 ongoing、completed 或空字符串）')
+    return ''
 
 
 def collect_book_visibility_ids(db) -> tuple[set[str], set[str]]:
@@ -368,6 +386,9 @@ def _group_key(project, chapter):
 def _grouped(rows):
     groups = {}
     for row in rows:
+        # The multi-page workshop publishes explicit editions, including redraws.
+        if (row.get('params') or {}).get('studio_comic_id'):
+            continue
         project = resolve_record_project(row)
         if project:
             groups.setdefault((project, _chapter(row)), []).append(row)
@@ -491,6 +512,10 @@ def hydrate_manga_book(book: dict, *, db, include_pages: bool = True, summary_ma
 
     kind = normalize_manga_kind(book.get('kind'))
     reading_mode = normalize_reading_mode(book.get('reading_mode'), kind=kind)
+    auto_flag = bool(book.get('auto_managed', book.get('auto_sync', False)))
+    cover_resolved = cover_page['id'] if cover_page else ''
+    ser_status = normalize_serialization_status(book.get('serialization_status'), strict=False)
+    pub_val = book.get('publication') or ('complete' if ser_status == 'completed' else 'serial')
     out = {
         'id': book['id'],
         'title': str(book.get('title') or '未命名漫画').strip(),
@@ -501,12 +526,15 @@ def hydrate_manga_book(book: dict, *, db, include_pages: bool = True, summary_ma
         'summary': str(book.get('summary') or '').strip(),
         'project': str(book.get('project') or '').strip(),
         'reading_mode': reading_mode,
+        'reading_direction': 'ttb' if reading_mode == 'webtoon' else reading_mode,
         'double_page': bool(book.get('double_page', False)),
         'hide_pages_in_gallery': bool(book.get('hide_pages_in_gallery', True)),
         'favorite': bool(book.get('favorite', False)),
-        'auto_managed': bool(book.get('auto_managed', False)),
+        'auto_managed': auto_flag,
+        'auto_sync': auto_flag,
         'tags': [str(t) for t in (book.get('tags') or []) if str(t).strip()],
-        'cover_id': cover_page['id'] if cover_page else '',
+        'cover_id': cover_resolved,
+        'cover_image_id': cover_resolved,
         'cover_thumbnail_url': cover_page.get('thumbnail_url') if cover_page else None,
         'cover_preview_url': cover_page.get('preview_url') if cover_page else None,
         'cover_width': cover_page.get('width') if cover_page else None,
@@ -515,11 +543,12 @@ def hydrate_manga_book(book: dict, *, db, include_pages: bool = True, summary_ma
         'page_count': len(pages),
         'missing_page_count': len(missing_slots),
         'missing_slots': missing_slots,
-        'issues': page_issues(pages) if book.get('auto_managed') else [],
+        'issues': page_issues(pages) if auto_flag else [],
         'auto_project': book.get('auto_project') or '',
-        'publication': book.get('publication', 'serial'),
+        'publication': pub_val,
+        'serialization_status': ser_status,
         'created_at': book.get('created_at') or '',
-        'updated_at': (book.get('project_latest_at') if book.get('auto_managed') and book.get('project_latest_at') else None)
+        'updated_at': (book.get('project_latest_at') if auto_flag and book.get('project_latest_at') else None)
         or book.get('updated_at')
         or book.get('created_at')
         or '',
@@ -585,7 +614,8 @@ def discover_uncollected_manga(*, db, summary_rows: list[dict] | None = None) ->
     uncollected_candidates = []
     by_project = _grouped(rows)
     for row in rows:
-        if row['id'] not in collected_ids and is_candidate_manga_asset(row):
+        if (not (row.get('params') or {}).get('studio_comic_id')
+                and row['id'] not in collected_ids and is_candidate_manga_asset(row)):
             uncollected_candidates.append(row)
 
     uncollected_sorted = sorted(uncollected_candidates, key=manga_page_sort_key)
@@ -671,6 +701,8 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
     kind = normalize_manga_kind(body.get('kind', base.get('kind') or 'comic'))
     if 'reading_mode' in body and body.get('reading_mode'):
         reading_mode = normalize_reading_mode(body.get('reading_mode'), kind=kind)
+    elif 'reading_direction' in body and body.get('reading_direction'):
+        reading_mode = normalize_reading_mode(body.get('reading_direction'), kind=kind)
     elif base.get('reading_mode') and 'kind' not in body:
         reading_mode = normalize_reading_mode(base.get('reading_mode'), kind=kind)
     else:
@@ -695,9 +727,23 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
     series_val = str(body.get('series') if 'series' in body else (base.get('series') or inferred_series)).strip()[:80]
     chapter_val = str(body.get('chapter_label') if 'chapter_label' in body else (base.get('chapter_label') or inferred_chapter)).strip()[:40]
 
-    cover_id = str(body.get('cover_id') if 'cover_id' in body else (base.get('cover_id') or '')).strip()
-    if not cover_id or cover_id not in page_ids:
+    has_explicit_cover = 'cover_id' in body or 'cover_image_id' in body
+    if 'cover_id' in body:
+        raw_cover = body.get('cover_id')
+    elif 'cover_image_id' in body:
+        raw_cover = body.get('cover_image_id')
+    else:
+        raw_cover = base.get('cover_id') or base.get('cover_image_id') or ''
+    cover_id = str(raw_cover or '').strip()
+    if not cover_id:
         cover_id = page_ids[0] if page_ids else ''
+    elif cover_id not in page_ids:
+        if has_explicit_cover and db is not None:
+            cover_row = db.get('gallery', cover_id)
+            if not cover_row or cover_row.get('media_type') == 'video':
+                cover_id = page_ids[0] if page_ids else ''
+        else:
+            cover_id = page_ids[0] if page_ids else ''
 
     raw_tags = body.get('tags') if 'tags' in body else base.get('tags')
     if isinstance(raw_tags, str):
@@ -707,16 +753,56 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
     else:
         tags = []
 
-    structural_edit = page_ids != base.get('page_ids') or project != base.get('project')
-    auto_managed = bool(base.get('auto_managed') and not structural_edit)
-    if 'auto_managed' in body and base.get('auto_project'):
-        auto_managed = body['auto_managed'] is True and project == base.get('auto_project') and not structural_edit
-        if body['auto_managed'] is True and not base.get('auto_managed'):
-            groups = _grouped(_read_gallery_image_summaries(db))
-            rows = _numbered_pages(groups.get((project, base.get('auto_chapter', '')), []))
-            if not auto_managed or not rows or [r['id'] for r in rows[:len(page_ids)]] != page_ids:
-                raise ValueError('无法恢复同步，请先核对原项目、话号和页码，将本册恢复到与原项目一致的页序')
-    publication = body.get('publication', base.get('publication', 'serial'))
+    has_explicit_auto = ('auto_managed' in body) or ('auto_sync' in body)
+    req_auto = body.get('auto_managed') if 'auto_managed' in body else body.get('auto_sync')
+    if existing:
+        prev_auto = bool(base.get('auto_managed', base.get('auto_sync', False)))
+        page_ids_changed = ('page_ids' in body) and (page_ids != list(base.get('page_ids') or []))
+        project_changed = ('project' in body) and (project != str(base.get('project') or ''))
+        structural_edit = page_ids_changed or project_changed
+        if structural_edit:
+            auto_managed = False
+        elif has_explicit_auto:
+            if req_auto is False:
+                auto_managed = False
+            elif req_auto is True:
+                if base.get('auto_project'):
+                    auto_managed = project == base.get('auto_project')
+                    if not prev_auto:
+                        groups = _grouped(_read_gallery_image_summaries(db))
+                        rows = _numbered_pages(groups.get((project, base.get('auto_chapter', '')), []))
+                        if not auto_managed or not rows or [r['id'] for r in rows[:len(page_ids)]] != page_ids:
+                            raise ValueError('无法恢复同步，请先核对原项目、话号和页码，将本册恢复到与原项目一致的页序')
+                else:
+                    auto_managed = True
+            else:
+                auto_managed = prev_auto
+        else:
+            auto_managed = prev_auto
+    else:
+        auto_managed = bool(req_auto is True) if has_explicit_auto else False
+        if auto_managed and project and not base.get('auto_project'):
+            base['auto_project'] = project
+
+    if 'serialization_status' in body:
+        serialization_status = normalize_serialization_status(body.get('serialization_status'), strict=True)
+        if 'publication' in body:
+            publication = body.get('publication')
+        elif serialization_status == 'completed':
+            publication = 'complete'
+        elif serialization_status == 'ongoing':
+            publication = 'serial'
+        else:
+            publication = base.get('publication', 'serial')
+    else:
+        publication = body.get('publication', base.get('publication', 'serial'))
+        if 'publication' in body and 'serialization_status' not in base:
+            serialization_status = 'completed' if publication == 'complete' else ''
+        elif 'publication' in body and base.get('serialization_status'):
+            serialization_status = 'completed' if publication == 'complete' else 'ongoing'
+        else:
+            serialization_status = normalize_serialization_status(base.get('serialization_status'), strict=False)
+
     if publication not in ('serial', 'complete'):
         raise ValueError('刊物状态无效')
 
@@ -731,7 +817,9 @@ def create_or_update_manga_book(body: dict, *, db, existing_id: str | None = Non
         'summary': str(body.get('summary') if 'summary' in body else (base.get('summary') or '')).strip()[:800],
         'project': project,
         'auto_managed': auto_managed,
+        'auto_sync': auto_managed,
         'publication': publication,
+        'serialization_status': serialization_status,
         'reading_mode': reading_mode,
         'double_page': bool(body.get('double_page') if 'double_page' in body else base.get('double_page', False)),
         'hide_pages_in_gallery': bool(

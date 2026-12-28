@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from ..civitai import read_json_dict
+from ..database import now as db_now
 from ..gallery import normalize_project_name
 from ..manga import (
     _group_key,
@@ -192,6 +193,77 @@ async def import_manga_cbz(request: Request):
     return create_or_update_manga_book(book_payload, db=m.db)
 
 
+def _normalize_progress_bookmarks(raw_bookmarks, *, ids: list[str], default_page: int) -> list:
+    if not isinstance(raw_bookmarks, list):
+        raise HTTPException(409, '页序已变化，请刷新后继续阅读')
+    normalized: list = []
+    seen_str: set[str] = set()
+    total = len(ids)
+    for item in raw_bookmarks:
+        if isinstance(item, str):
+            if item not in ids:
+                raise HTTPException(409, '页序已变化，请刷新后继续阅读')
+            if item not in seen_str:
+                seen_str.add(item)
+                normalized.append(item)
+        elif isinstance(item, dict):
+            bm_page_id = str(item.get('pageId') or '').strip() if 'pageId' in item and item.get('pageId') is not None else ''
+            if bm_page_id and bm_page_id not in ids:
+                raise HTTPException(409, '页序已变化，请刷新后继续阅读')
+
+            if 'page' in item and item.get('page') is not None:
+                if isinstance(item['page'], bool):
+                    raise HTTPException(400, '无效的书签页码')
+                try:
+                    bm_page = int(item['page'])
+                except (TypeError, ValueError, OverflowError):
+                    raise HTTPException(400, '无效的书签页码') from None
+            elif 'pageIndex' in item and item.get('pageIndex') is not None:
+                if isinstance(item['pageIndex'], bool):
+                    raise HTTPException(400, '无效的书签页码')
+                try:
+                    bm_page = int(item['pageIndex']) + 1
+                except (TypeError, ValueError, OverflowError):
+                    raise HTTPException(400, '无效的书签页码') from None
+            elif bm_page_id:
+                bm_page = ids.index(bm_page_id) + 1
+            else:
+                bm_page = default_page
+
+            if total <= 0 or bm_page < 1 or bm_page > total:
+                raise HTTPException(400, '书签页码超出范围')
+
+            raw_sr = item.get('scroll_ratio') if 'scroll_ratio' in item else item.get('offset', 0.0)
+            if isinstance(raw_sr, bool):
+                raise HTTPException(400, '无效的书签位置')
+            try:
+                sr = float(0.0 if raw_sr is None else raw_sr)
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, '无效的书签位置') from None
+            if not math.isfinite(sr) or not (0.0 <= sr <= 1.0):
+                raise HTTPException(400, '无效的书签位置')
+
+            raw_label = item.get('label') if item.get('label') is not None else item.get('note', '')
+            raw_created = item.get('created_at') if item.get('created_at') is not None else item.get('createdAt', '')
+            entry = {
+                'page': bm_page,
+                'scroll_ratio': round(sr, 4),
+                'label': str(raw_label or '').strip()[:120],
+                'created_at': str(raw_created or '').strip()[:64] or db_now(),
+            }
+            if 'id' in item and item.get('id'):
+                entry['id'] = str(item['id']).strip()[:80]
+            if bm_page_id:
+                entry['pageId'] = bm_page_id
+            normalized.append(entry)
+        else:
+            raise HTTPException(400, '书签格式无效')
+        if len(normalized) >= 30:
+            break
+    return normalized
+
+
+@router.get('/api/manga/books/{book_id}')
 @router.get('/api/manga/{book_id}')
 async def get_manga_book(book_id: str):
     m = get_main()
@@ -204,6 +276,9 @@ async def get_manga_book(book_id: str):
     return hydrated
 
 
+@router.put('/api/manga/books/{book_id}/progress')
+@router.post('/api/manga/books/{book_id}/progress')
+@router.put('/api/manga/{book_id}/progress')
 @router.post('/api/manga/{book_id}/progress')
 async def save_progress(book_id: str, request: Request):
     db = get_main().db
@@ -211,13 +286,66 @@ async def save_progress(book_id: str, request: Request):
     book = hydrate_manga_book(_require_manga_book(book_id), db=db, include_pages=False)
     ids = book['page_ids']
     previous = db.get('reading_progress', book_id) or {}
-    page = data.get('pageId')
-    bookmarks = data.get('bookmarks', [])
-    if page not in ids or not isinstance(bookmarks, list) or any(p not in ids for p in bookmarks):
+
+    if 'pageId' in data:
+        page = data.get('pageId')
+        if page not in ids:
+            raise HTTPException(409, '页序已变化，请刷新后继续阅读')
+        page_index = ids.index(page)
+    elif 'current_page' in data and data.get('current_page') is not None:
+        if not ids:
+            raise HTTPException(409, '页序已变化，请刷新后继续阅读')
+        if isinstance(data['current_page'], bool):
+            raise HTTPException(400, '无效的阅读页码')
+        try:
+            cur_page = int(data['current_page'])
+        except (ValueError, TypeError, OverflowError):
+            raise HTTPException(400, '无效的阅读页码') from None
+        if cur_page < 1 or cur_page > len(ids):
+            raise HTTPException(400, '无效的阅读页码')
+        page_index = cur_page - 1
+        page = ids[page_index]
+    elif 'pageIndex' in data and data.get('pageIndex') is not None:
+        if not ids:
+            raise HTTPException(409, '页序已变化，请刷新后继续阅读')
+        if isinstance(data['pageIndex'], bool):
+            raise HTTPException(400, '无效的阅读页码')
+        try:
+            page_index = int(data['pageIndex'])
+        except (ValueError, TypeError, OverflowError):
+            raise HTTPException(400, '无效的阅读页码') from None
+        if page_index < 0 or page_index >= len(ids):
+            raise HTTPException(400, '无效的阅读页码')
+        page = ids[page_index]
+    elif previous.get('pageId') in ids:
+        page = previous['pageId']
+        page_index = ids.index(page)
+    elif ids and 'bookmarks' in data:
+        page_index = 0
+        page = ids[0]
+    else:
         raise HTTPException(409, '页序已变化，请刷新后继续阅读')
+
+    if 'bookmarks' in data:
+        norm_bookmarks = _normalize_progress_bookmarks(
+            data.get('bookmarks'),
+            ids=ids,
+            default_page=page_index + 1,
+        )
+    else:
+        norm_bookmarks = list(previous.get('bookmarks') or [])[:30]
+
+    raw_offset = data.get('scroll_ratio') if 'scroll_ratio' in data else data.get('offset', previous.get('offset', 0))
+    if isinstance(raw_offset, bool):
+        raise HTTPException(400, '无效的阅读进度')
     try:
-        offset = float(data.get('offset', 0))
-        stamp = int(data.get('updatedAt', 0))
+        offset = float(0.0 if raw_offset is None else raw_offset)
+        if 'updatedAt' in data and data.get('updatedAt') is not None:
+            if isinstance(data['updatedAt'], bool):
+                raise HTTPException(400, '无效的阅读进度')
+            stamp = int(data['updatedAt'])
+        else:
+            stamp = max(round(time.time() * 1000), int(previous.get('updatedAt') or 0) + 1)
     except (ValueError, TypeError, OverflowError):
         raise HTTPException(400, '无效的阅读进度') from None
     if not math.isfinite(offset) or not 0 <= offset <= 1 or stamp <= 0:
@@ -225,13 +353,23 @@ async def save_progress(book_id: str, request: Request):
     stamp = min(stamp, round(time.time() * 1000) + 60000)
     if previous.get('updatedAt', 0) > stamp:
         return previous
+    is_completed = bool(ids and page == ids[-1] and data.get('completed') is True)
     return db.save('reading_progress', {
-        'id': book_id, 'pageId': page, 'pageIndex': ids.index(page), 'offset': offset,
-        'totalPages': len(ids), 'completed': page == ids[-1] and data.get('completed') is True,
-        'bookmarks': list(dict.fromkeys(bookmarks)), 'updatedAt': stamp,
+        'id': book_id,
+        'pageId': page,
+        'pageIndex': page_index,
+        'current_page': page_index + 1,
+        'offset': offset,
+        'scroll_ratio': offset,
+        'totalPages': len(ids),
+        'total_pages': len(ids),
+        'completed': is_completed,
+        'bookmarks': norm_bookmarks,
+        'updatedAt': stamp,
     })
 
 
+@router.patch('/api/manga/books/{book_id}')
 @router.patch('/api/manga/{book_id}')
 async def update_manga_book(book_id: str, request: Request):
     m = get_main()
@@ -249,6 +387,7 @@ async def update_manga_book(book_id: str, request: Request):
     return updated
 
 
+@router.delete('/api/manga/books/{book_id}')
 @router.delete('/api/manga/{book_id}')
 async def delete_manga_book(book_id: str, delete_pages: bool = False):
     m = get_main()

@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
+import { BookOpen, PanelsTopLeft } from 'lucide-react';
 import { recentProject, makeId } from './studio/projectDrafts';
 import ProjectCenter from './studio/ProjectCenter';
-import { ChevronLeft, ChevronRight, RotateCw } from 'lucide-react';
-import { Modal, ErrorBox, Button, IconButton } from '../ui';
+import { Modal, ErrorBox } from '../ui';
 import StudioOrderedAssetChecklist from './studio/OrderedAssetChecklist';
 import useCreativeStudioState from './studio/useCreativeStudioState';
 import CharacterBiblePanel from './studio/CharacterBiblePanel';
 import StoryboardDirectorPanel, { StudioPipelineHeader } from './studio/StoryboardDirectorPanel';
 import ShotProductionPanel from './studio/ShotProductionPanel';
 import FinalizerPanel from './studio/FinalizerPanel';
+
+const ComicWorkshop = React.lazy(() => import('./studio/ComicWorkshop'));
 
 export function OrderedAssetChecklist(props) {
   return <StudioOrderedAssetChecklist className="studio-booklet-list" {...props} />;
@@ -18,23 +20,35 @@ export function OrderedAssetChecklist(props) {
  * Creative Studio Modal Shell.
  * Orchestrates the multi-pipeline Creative Studio (Comic / Doujinshi / AI Short Drama
  * plus any custom blueprints registered via `/api/studio/blueprints`) across 4 modular stages:
- *   1. CharacterBiblePanel      (Character Bible, LoRA binding & turnaround sheets)
- *   2. StoryboardDirectorPanel  (Blueprint header, script input & 0-CU / LLM breakdown)
- *   3. ShotProductionPanel      (Batch/single shot queue, ConditioningSetArea & MOSS compile)
- *   4. FinalizerPanel           (Manga halftone compositor, CBZ booklet & H3 video concat)
+ *   1. CharacterBiblePanel      (Character Bible, visual reference picker, LoRA binding & turnaround sheets)
+ *   2. StoryboardDirectorPanel  (Blueprint header, script input & badged 0-CU / AI Director breakdown)
+ *   3. ShotProductionPanel      (Live per-shot task progress, smart resume batch & regional/MOSS compile)
+ *   4. FinalizerPanel           (Visual Comic layout editor, CBZ booklet & H3 Short Drama timeline + SRT)
  */
 export default function CreativeStudioModal(props) {
-  const [entry, setEntry] = useState(() => recentProject(props.initialPipeline || 'comic') || { pipelineId: props.initialPipeline });
+  const [entry, setEntry] = useState(
+    () => recentProject(props.initialPipeline || 'comic') || { pipelineId: props.initialPipeline },
+  );
   const open = draft => setEntry({ ...draft, draftId: draft.draftId || makeId() });
-  return <Workspace key={entry.draftId || 'initial'} {...props} seed={entry} open={open} initialPipeline={entry.pipelineId} />;
+  return (
+    <Workspace
+      key={entry.draftId || 'initial'}
+      {...props}
+      seed={entry}
+      open={open}
+      initialPipeline={entry.pipelineId}
+    />
+  );
 }
 
 function Workspace({
-  seed, open,
+  seed,
+  open,
   initialPipeline = 'comic',
   baseParams = {},
   models = [],
   workflows = [],
+  tasks = [],
   galleryProjects = { projects: [] },
   refreshProjects,
   llmRuntime = null,
@@ -52,6 +66,7 @@ function Workspace({
     baseParams,
     models,
     workflows,
+    tasks,
     galleryProjects,
     refreshProjects,
     llmRuntime,
@@ -62,14 +77,12 @@ function Workspace({
   });
 
   const { activePipeline, isVideoMode, stage, setStage, busyMsg, error } = studio;
+  const canAutomate = ['comic', 'doujinshi'].includes(studio.pipelineId);
+  const multi = canAutomate && stage === 'comic-auto';
+  const [manualStage, setManualStage] = useState(multi ? 'cast' : stage);
 
   return (
-    <Modal
-      wide
-      className="creative-studio-modal"
-      title="创作工坊"
-      onClose={onClose}
-    >
+    <Modal wide className="creative-studio-modal" title="创作工坊" onClose={onClose}>
       <div className="creative-studio-shell">
         <StudioPipelineHeader
           pipelines={studio.pipelines}
@@ -85,7 +98,30 @@ function Workspace({
           onClose={onClose}
         />
 
-        <ProjectCenter studio={studio} open={open} galleryProjects={galleryProjects} />
+        {canAutomate && (
+          <div className="studio-comic-mode" role="group" aria-label="漫画创作模式">
+            <button type="button" aria-pressed={!multi} onClick={() => multi && setStage(manualStage)}>
+              <PanelsTopLeft size={16} />手动分格
+            </button>
+            <button type="button" aria-pressed={multi} disabled={!!busyMsg} onClick={() => {
+              if (!multi) { setManualStage(stage); setStage('comic-auto'); }
+            }}>
+              <BookOpen size={16} />全自动多页
+            </button>
+          </div>
+        )}
+        {multi ? (
+          <React.Suspense fallback={<p role="status">正在打开多页工坊…</p>}>
+            <ComicWorkshop studio={studio} onClose={onClose} llmRuntime={llmRuntime} refreshProjects={refreshProjects} />
+          </React.Suspense>
+        ) : <>
+        <ProjectCenter
+          studio={studio}
+          open={open}
+          galleryProjects={galleryProjects}
+          setGlobalNotice={setNotice}
+        />
+
         <div className="studio-stepper" role="tablist" aria-label="流水线车间步骤">
           {(activePipeline?.stages || []).map(st => (
             <button
@@ -103,18 +139,8 @@ function Workspace({
         </div>
 
         <ErrorBox error={error} />
-        {studio.engineNote && <small role="status" className="muted">{studio.engineNote}</small>}
-        {stage === 'generate' && Object.keys(studio.submitted).length > 0 && <div className="row wrap">
-          <Button disabled={!!busyMsg} onClick={() => studio.submitBatchShots('first', true)}><RotateCw size={14} />补交未提交和失败镜头</Button>
-          {isVideoMode && <Button disabled={!!busyMsg} onClick={() => studio.submitBatchShots('last', true)}>补交尾帧</Button>}
-        </div>}
-        {(stage === 'compose' || stage === 'video') && <div className="row wrap" style={{gap: 8}}>
-          <input style={{ flex: '1 1 100px', minWidth: 0 }} type="search" aria-label="搜索素材" placeholder="搜索素材"
-            value={studio.assetQuery} onChange={e => studio.setAssetQuery(e.target.value)} />
-          <IconButton label="上一页素材" icon={ChevronLeft} disabled={studio.assetPage === 1} onClick={() => studio.setAssetPage(n => n-1)} />
-          <span className="small">第 {studio.assetPage} 页</span>
-          <IconButton label="下一页素材" icon={ChevronRight} disabled={!studio.moreAssets} onClick={() => studio.setAssetPage(n => n+1)} />
-        </div>}
+        </>}
+
         {busyMsg && (
           <div className="autogen-banner row between" role="status">
             <span className="small">
@@ -125,8 +151,11 @@ function Workspace({
 
         {stage === 'cast' && (
           <CharacterBiblePanel
+            project={studio.project}
             characters={studio.characters}
             loraModels={studio.loraModels}
+            galleryImages={studio.galleryImages}
+            assetCacheRef={studio.assetCacheRef}
             busyMsg={busyMsg}
             onAddCharacter={studio.addCharacter}
             onUpdateCharacter={studio.updateCharacter}
@@ -165,6 +194,8 @@ function Workspace({
             useLlm={studio.useLlm}
             onChangeUseLlm={studio.setUseLlm}
             llmRuntime={llmRuntime}
+            storyboardSource={studio.storyboardSource}
+            storyboardFallbackNote={studio.storyboardFallbackNote}
             shots={studio.shots}
             onUpdateShot={studio.updateShot}
             busyMsg={busyMsg}
@@ -181,6 +212,7 @@ function Workspace({
             isVideoMode={isVideoMode}
             shots={studio.shots}
             shotTypes={studio.shotTypes}
+            shotStatuses={studio.shotStatuses}
             busyMsg={busyMsg}
             onAddShot={studio.addCustomShot}
             onUpdateShot={studio.updateShot}
@@ -199,6 +231,7 @@ function Workspace({
           <FinalizerPanel
             mode="compose"
             project={studio.project}
+            chapter={studio.chapter}
             busyMsg={busyMsg}
             onlyProjectAssets={studio.onlyProjectAssets}
             onChangeOnlyProjectAssets={studio.setOnlyProjectAssets}
@@ -246,6 +279,7 @@ function Workspace({
           <FinalizerPanel
             mode="video"
             project={studio.project}
+            chapter={studio.chapter}
             busyMsg={busyMsg}
             onlyProjectAssets={studio.onlyProjectAssets}
             onChangeOnlyProjectAssets={studio.setOnlyProjectAssets}
@@ -254,6 +288,7 @@ function Workspace({
             assetCacheRef={studio.assetCacheRef}
             mergeSelectedAssets={studio.mergeSelectedAssets}
             shots={studio.shots}
+            shotStatuses={studio.shotStatuses}
             h3Route={studio.h3Route}
             onChangeH3Route={studio.setH3Route}
             h3Precision={studio.h3Precision}
@@ -270,8 +305,10 @@ function Workspace({
             onChangeConcatVideoIds={studio.setConcatVideoIds}
             trimOverlapFrames={studio.trimOverlapFrames}
             onChangeTrimOverlapFrames={studio.setTrimOverlapFrames}
+            onAutoMatchDramaBindings={studio.autoMatchDramaBindings}
             onDriveShotVideo={studio.handleDriveShotVideo}
             onConcatDramaVideos={studio.handleConcatDramaVideos}
+            setNotice={setNotice}
           />
         )}
       </div>

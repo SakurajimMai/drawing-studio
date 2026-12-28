@@ -383,14 +383,35 @@ export function registerGalleryAndTaskDemoRoutes(router) {
   router.register('GET', '/api/gallery', ({ state, search, clone }) => buildGalleryPage(state, search, clone));
   router.register('POST', '/api/gallery/prune-local', () => ({ ok: true, pruned: 2, freed_bytes: 18432000 }));
   router.register('POST', '/api/gallery/sync', ({ state }) => ({ ok: true, projects_found: state.customProjects.length, added: 0, moved: 0 }));
-  const guardPages = (state, ids) => {
-    const affected = [];
+  const computeDeleteImpact = (state, ids) => {
+    const idSet = new Set((Array.isArray(ids) ? ids : []).map(String));
+    const books = [];
     for (const book of state.mangaBooks || []) {
-      const slots = (book.page_ids || []).flatMap((id, i) => ids.includes(id) ? ['P' + String(i+1).padStart(2, '0')] : []);
-      if (slots.length) affected.push('《' + book.title + '》' + slots.join('、'));
+      const slots = (book.page_ids || []).flatMap((id, i) =>
+        idSet.has(String(id)) ? ['P' + String(i + 1).padStart(2, '0')] : [],
+      );
+      if (slots.length) {
+        books.push({
+          id: book.id,
+          title: book.title || '未命名刊物',
+          series: book.series || '',
+          chapter_label: book.chapter_label || '',
+          slots,
+        });
+      }
     }
-    if (affected.length) throw new Error('删除会造成以下刊物缺页：\n' + affected.join('\n'));
+    return { affected: books.length > 0, books };
   };
+  const guardPages = (state, ids) => {
+    const impact = computeDeleteImpact(state, ids);
+    if (impact.affected) {
+      const lines = impact.books.map(b => `《${b.title}》${b.slots.join('、')}`);
+      throw new Error('删除会造成以下刊物缺页：\n' + lines.join('\n'));
+    }
+  };
+  router.register('POST', '/api/gallery/delete-impact', ({ state, body }) =>
+    computeDeleteImpact(state, body?.ids),
+  );
   router.register('POST', '/api/gallery/batch', ({ state, body }) => {
     const ids = Array.isArray(body.ids) ? body.ids : [];
     if (body.action === 'delete' && body.confirm_manga !== true) guardPages(state, ids);
@@ -498,9 +519,22 @@ export function registerGalleryAndTaskDemoRoutes(router) {
       return book.__galleryRef?.find(x => x.id === id);
     }
     const cover = pages.find(p => p.id === book.cover_id) || pages[0] || null;
+    const savedProgress = book.__progressMap?.[book.id] || null;
+    const serStatus =
+      book.serialization_status !== undefined
+        ? String(book.serialization_status || '')
+        : book.publication === 'complete'
+          ? 'completed'
+          : '';
+    const autoSyncVal =
+      book.auto_sync !== undefined ? Boolean(book.auto_sync) : Boolean(book.auto_managed);
     return {
       ...cloneFn(book),
       __galleryRef: undefined,
+      __progressMap: undefined,
+      serialization_status: serStatus,
+      auto_sync: autoSyncVal,
+      auto_managed: autoSyncVal,
       cover_id: cover?.id || '',
       cover_thumbnail_url: cover?.thumbnail_url || null,
       cover_preview_url: cover?.preview_url || null,
@@ -510,6 +544,7 @@ export function registerGalleryAndTaskDemoRoutes(router) {
       page_count: pages.length,
       missing_page_count: missing.length,
       missing_slots: missing,
+      ...(savedProgress ? { progress: cloneFn(savedProgress), reading_state: cloneFn(savedProgress) } : {}),
       pages,
     };
   };
@@ -531,7 +566,9 @@ export function registerGalleryAndTaskDemoRoutes(router) {
   };
 
   router.register('GET', '/api/manga', ({ state, search, clone }) => {
-    const books = (state.mangaBooks || []).map(b => hydrateDemoBook({ ...b, __galleryRef: state.gallery }, clone));
+    const books = (state.mangaBooks || []).map(b =>
+      hydrateDemoBook({ ...b, __galleryRef: state.gallery, __progressMap: state.mangaProgress }, clone),
+    );
     const kind = (search.get('kind') || '').trim().toLowerCase();
     const fav = search.get('favorite') === 'true';
     const proj = (search.get('project') || '').trim();
@@ -546,12 +583,12 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     const collected = new Set((state.mangaBooks || []).flatMap(b => b.page_ids || []));
     const uncollectedPages = clone(
       sortMangaPages(
-        state.gallery.filter(g => g.media_type !== 'video' && !collected.has(g.id) && isCandidateMangaAsset(g)),
+        state.gallery.filter(g => g.media_type !== 'video' && !g.params?.studio_comic_id && !collected.has(g.id) && isCandidateMangaAsset(g)),
       ),
     );
     const byProj = new Map();
     for (const g of state.gallery) {
-      if (g.media_type === 'video' || collected.has(g.id) || !g.project) continue;
+      if (g.media_type === 'video' || g.params?.studio_comic_id || collected.has(g.id) || !g.project) continue;
       if (!byProj.has(g.project)) byProj.set(g.project, []);
       byProj.get(g.project).push(g);
     }
@@ -595,10 +632,24 @@ export function registerGalleryAndTaskDemoRoutes(router) {
     if (pageIds.length > MAX_MANGA_PAGES) throw new Error('每册最多 ' + MAX_MANGA_PAGES + ' 页');
     const kind = ['comic', 'doujinshi', 'webtoon'].includes(body.kind) ? body.kind : 'comic';
     const now = new Date().toISOString();
+    const serStatus = ['ongoing', 'completed', ''].includes(body.serialization_status)
+      ? body.serialization_status
+      : body.publication === 'complete'
+        ? 'completed'
+        : '';
+    const pubVal =
+      body.publication || (serStatus === 'completed' ? 'complete' : 'serial');
+    const autoSyncInit =
+      body.auto_sync !== undefined
+        ? Boolean(body.auto_sync)
+        : Boolean(body.auto_managed);
     const rec = {
       id: `demo-manga-${++state.seq}`,
       title: String(body.title || body.project || '新建漫画章节').trim(),
-      publication: body.publication || 'serial',
+      publication: pubVal,
+      serialization_status: serStatus,
+      auto_sync: autoSyncInit,
+      auto_managed: autoSyncInit,
       kind,
       author: String(body.author || '').trim(),
       series: String(body.series || '').trim(),
@@ -616,7 +667,7 @@ export function registerGalleryAndTaskDemoRoutes(router) {
       updated_at: now,
     };
     state.mangaBooks.unshift(rec);
-    return hydrateDemoBook({ ...rec, __galleryRef: state.gallery }, clone);
+    return hydrateDemoBook({ ...rec, __galleryRef: state.gallery, __progressMap: state.mangaProgress }, clone);
   });
 
   router.register('POST', '/api/manga/import-cbz', ({ state, options, clone }) => {
@@ -669,19 +720,77 @@ export function registerGalleryAndTaskDemoRoutes(router) {
   router.register('GET', '/api/manga/:id', ({ state, params, clone }) => {
     const found = (state.mangaBooks || []).find(b => b.id === params.id);
     if (!found) throw new Error('找不到该漫画章节或同人志');
-    return withSiblings(hydrateDemoBook({ ...found, __galleryRef: state.gallery }, clone), state.mangaBooks);
+    return withSiblings(
+      hydrateDemoBook({ ...found, __galleryRef: state.gallery, __progressMap: state.mangaProgress }, clone),
+      state.mangaBooks,
+    );
   });
 
-  router.register('PATCH', '/api/manga/:id', ({ state, params, body, clone }) => {
+  const handleDemoSaveProgress = ({ state, params, body, clone }) => {
+    const bookId = params.id;
+    const found = (state.mangaBooks || []).find(b => b.id === bookId);
+    if (!found) throw new Error('找不到该漫画章节或同人志');
+    if (!state.mangaProgress) state.mangaProgress = {};
+    const prev = state.mangaProgress[bookId] || {};
+    const total = Math.max(1, Number(body?.total_pages ?? body?.totalPages ?? found.page_ids?.length) || 1);
+    const pageIdx =
+      body?.pageIndex !== undefined
+        ? Math.max(0, Math.min(total - 1, Number(body.pageIndex) || 0))
+        : Math.max(0, Math.min(total - 1, (Number(body?.current_page) || 1) - 1));
+    const ratio = Number(body?.scroll_ratio ?? body?.offset ?? 0) || 0;
+    const rawBookmarks = Array.isArray(body?.bookmarks) ? body.bookmarks.slice(0, 30) : prev.bookmarks || [];
+    const saved = {
+      ...prev,
+      id: bookId,
+      pageId: body?.pageId || found.page_ids?.[pageIdx] || prev.pageId || '',
+      pageIndex: pageIdx,
+      current_page: pageIdx + 1,
+      totalPages: total,
+      total_pages: total,
+      offset: Math.max(0, Math.min(1, ratio)),
+      scroll_ratio: Math.max(0, Math.min(1, ratio)),
+      completed: Boolean(body?.completed),
+      bookmarks: clone(rawBookmarks),
+      updatedAt: Number(body?.updatedAt) || Date.now(),
+    };
+    state.mangaProgress[bookId] = saved;
+    return clone(saved);
+  };
+  router.register(['POST', 'PUT'], '/api/manga/:id/progress', handleDemoSaveProgress);
+  router.register(['POST', 'PUT'], '/api/manga/books/:id/progress', handleDemoSaveProgress);
+
+  const handleDemoPatchManga = ({ state, params, body, clone }) => {
     const found = (state.mangaBooks || []).find(b => b.id === params.id);
     if (!found) throw new Error('找不到该漫画章节或同人志');
     const nextPatch = { ...body };
+    let structuralChanged = false;
     if (Array.isArray(body.page_ids)) {
       const cleanIds = Array.from(new Set(body.page_ids.filter(Boolean))).filter(id =>
         state.gallery.some(g => g.id === id && g.media_type !== 'video'),
       );
       if (!cleanIds.length) throw new Error('请至少选择 1 页有效图片');
+      if (JSON.stringify(cleanIds) !== JSON.stringify(found.page_ids || [])) {
+        structuralChanged = true;
+      }
       nextPatch.page_ids = cleanIds;
+    }
+    if ('project' in body && String(body.project || '').trim() !== String(found.project || '').trim()) {
+      structuralChanged = true;
+    }
+    if ('serialization_status' in body) {
+      const s = String(body.serialization_status || '').trim();
+      nextPatch.serialization_status = ['ongoing', 'completed', ''].includes(s) ? s : '';
+      if (!('publication' in body)) {
+        nextPatch.publication = nextPatch.serialization_status === 'completed' ? 'complete' : 'serial';
+      }
+    }
+    if ('auto_sync' in body || 'auto_managed' in body) {
+      const explicitAuto = body.auto_sync !== undefined ? Boolean(body.auto_sync) : Boolean(body.auto_managed);
+      nextPatch.auto_sync = explicitAuto;
+      nextPatch.auto_managed = explicitAuto;
+    } else if (structuralChanged) {
+      nextPatch.auto_sync = false;
+      nextPatch.auto_managed = false;
     }
     Object.assign(found, nextPatch, { updated_at: new Date().toISOString() });
     if (Array.isArray(found.page_ids)) {
@@ -689,8 +798,13 @@ export function registerGalleryAndTaskDemoRoutes(router) {
         found.cover_id = found.page_ids[0] || '';
       }
     }
-    return withSiblings(hydrateDemoBook({ ...found, __galleryRef: state.gallery }, clone), state.mangaBooks);
-  });
+    return withSiblings(
+      hydrateDemoBook({ ...found, __galleryRef: state.gallery, __progressMap: state.mangaProgress }, clone),
+      state.mangaBooks,
+    );
+  };
+  router.register('PATCH', '/api/manga/:id', handleDemoPatchManga);
+  router.register('PATCH', '/api/manga/books/:id', handleDemoPatchManga);
 
   router.register('DELETE', '/api/manga/:id', ({ state, params, search }) => {
     const idx = (state.mangaBooks || []).findIndex(b => b.id === params.id);

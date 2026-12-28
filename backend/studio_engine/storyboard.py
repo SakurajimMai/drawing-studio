@@ -580,6 +580,10 @@ async def breakdown_storyboard(
         aspect=aspect,
         include_booklet_structure=include_booklet,
     )
+    if llm_used and body.get('comic_page') and eff_mode == 'comic':
+        for shot, raw in zip(shots, raw_shots):
+            shot['scene_en'] = str(raw.get('scene_en') or '').strip()
+            shot['declared_characters'] = raw.get('character_names') or []
     resolved_style = (
         style_id
         or bp_spec.get('default_style')

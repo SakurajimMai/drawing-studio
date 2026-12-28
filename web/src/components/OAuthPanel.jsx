@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ShieldCheck, KeyRound, ExternalLink, Copy, RefreshCw, Unplug,
-  Upload, CheckCircle2, ChevronDown, X,
+  Upload, CheckCircle2, ChevronDown, X, Globe,
 } from 'lucide-react';
 import { IS_DEMO, api, post, remove, enc } from '../api';
 import { Button, Field, ErrorBox, Status, copyWithFeedback, readFromClipboard } from '../ui';
@@ -87,6 +87,8 @@ export default function OAuthPanel({ refresh, setNotice }) {
   const [globalClientSecret, setGlobalClientSecret] = useState('');
   const [globalClientBusy, setGlobalClientBusy] = useState('');
   const [globalClientError, setGlobalClientError] = useState('');
+  const [manualRemoteGuide, setManualRemoteGuide] = useState(false);
+  const [driveDeviceTrigger, setDriveDeviceTrigger] = useState(0);
   const globalClientFileRef = useRef(null);
 
   const loadStatus = useCallback(async () => {
@@ -233,6 +235,18 @@ export default function OAuthPanel({ refresh, setNotice }) {
   };
 
   const showSetupBanner = (statuses !== null && !hasGlobalClient) || showGlobalClientEditor;
+  const browserHost = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+  const browserIsRemote =
+    typeof window !== 'undefined' &&
+    (!['localhost', '127.0.0.1', '[::1]', '::1', ''].includes(String(browserHost).toLowerCase()) ||
+      new URLSearchParams(window.location.search).get('remote_oauth') === '1');
+  const deploymentHint = statuses?.deployment_hint || null;
+  const isRemoteHost = browserIsRemote || Boolean(deploymentHint?.is_remote_host);
+  const showRemoteSmartGuide = isRemoteHost || manualRemoteGuide;
+  const remoteHostLabel =
+    deploymentHint?.host ||
+    (typeof window !== 'undefined' ? window.location.host : '') ||
+    '远程访问节点';
 
   return (
     <section className="stack">
@@ -257,6 +271,12 @@ export default function OAuthPanel({ refresh, setNotice }) {
           </p>
         </div>
         <div className="row wrap" style={{ gap: '8px' }}>
+          {!isRemoteHost && (
+            <Button className="mini-btn" onClick={() => setManualRemoteGuide(v => !v)}>
+              <Globe size={13} />
+              {manualRemoteGuide ? '收起远程引导' : '远程访问引导'}
+            </Button>
+          )}
           <Button className="mini-btn" onClick={() => setShowAddColab(v => !v)}>
             {showAddColab ? '收起新增' : '+ 新增 Colab 账号'}
           </Button>
@@ -275,6 +295,70 @@ export default function OAuthPanel({ refresh, setNotice }) {
           </Button>
         </div>
       </div>
+
+      {showRemoteSmartGuide && (
+        <div className="oauth-remote-smart-guide" role="region" aria-label="当前为远程访问环境 · 智能授权引导">
+          <div className="oauth-remote-guide-head">
+            <div className="oauth-remote-guide-title">
+              <Globe size={16} />
+              <span>当前为远程访问环境 · 智能授权引导</span>
+            </div>
+            <span className="pill tone-info">{remoteHostLabel}</span>
+          </div>
+          <p className="muted small">
+            检测到你正通过远程 IP / 云主机访问工作台（非服务端本机浏览器）。无需额外配置反向代理域名，按以下两种零门槛路径即可丝滑完成绑定：
+          </p>
+          <div className="oauth-remote-paths">
+            <div className="oauth-remote-path-card">
+              <div className="oauth-remote-path-head">
+                <strong className="small">Google Drive（drive.file 隔离模式）</strong>
+                <span className="pill tone-ok">推荐 · 免回调</span>
+              </div>
+              <p className="muted small">
+                采用 Google 官方设备验证码机制，完全不依赖 <code>127.0.0.1</code> 回调跳转，支持电脑或手机跨屏输入验证码直接完成授权，且 GCP 可切正式版长期免过期。
+              </p>
+              <div className="row wrap" style={{ gap: '8px', marginTop: 'auto' }}>
+                <Button
+                  primary
+                  className="mini-btn"
+                  disabled={!hasGlobalClient}
+                  onClick={() => {
+                    if (!hasGlobalClient) {
+                      setShowGlobalClientEditor(true);
+                      return;
+                    }
+                    setDriveDeviceTrigger(n => n + 1);
+                  }}
+                >
+                  <KeyRound size={13} />
+                  开始设备码授权
+                </Button>
+              </div>
+            </div>
+
+            <div className="oauth-remote-path-card">
+              <div className="oauth-remote-path-head">
+                <strong className="small">Colab 算力 / 完整云盘（installed 桌面客户端）</strong>
+                <span className="pill tone-info">2 步粘贴即成</span>
+              </div>
+              <ol className="oauth-remote-steps">
+                <li>
+                  <span className="oauth-step-num">1</span>
+                  <span>
+                    点击下方「一键打开授权登录」完成 Google 授权 → 浏览器跳到 <code>127.0.0.1</code> 显示<strong>无法访问属正常现象</strong>（授权码已在地址栏内）。
+                  </span>
+                </li>
+                <li>
+                  <span className="oauth-step-num">2</span>
+                  <span>
+                    复制浏览器地址栏整段 <code>http://127.0.0.1...</code> 链接，粘贴到下方自动展开的回调框（或点「从剪贴板一键读取并完成绑定」）即可完成绑定。
+                  </span>
+                </li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      )}
 
       <input
         ref={globalClientFileRef}
@@ -402,6 +486,8 @@ export default function OAuthPanel({ refresh, setNotice }) {
           purpose="colab"
           meta={PURPOSE_META.colab}
           info={currentColabInfo}
+          deploymentHint={deploymentHint}
+          remoteHostOverride={showRemoteSmartGuide}
           hasGlobalClient={hasGlobalClient}
           onRequestGlobalClient={() => {
             setShowGlobalClientEditor(true);
@@ -424,6 +510,9 @@ export default function OAuthPanel({ refresh, setNotice }) {
           purpose="drive"
           meta={PURPOSE_META.drive}
           info={statuses?.drive || null}
+          deploymentHint={deploymentHint}
+          remoteHostOverride={showRemoteSmartGuide}
+          externalDeviceTrigger={driveDeviceTrigger}
           hasGlobalClient={hasGlobalClient}
           onRequestGlobalClient={() => {
             setShowGlobalClientEditor(true);
@@ -444,6 +533,9 @@ function OAuthAccountCard({
   purpose,
   meta,
   info,
+  deploymentHint = null,
+  remoteHostOverride = false,
+  externalDeviceTrigger = 0,
   hasGlobalClient = false,
   onRequestGlobalClient,
   accountId,
@@ -655,7 +747,35 @@ function OAuthAccountCard({
     setCodeOrUrl('');
   };
 
-  const remoteBrowser = !IS_DEMO && !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+  const remoteBrowser =
+    Boolean(remoteHostOverride) ||
+    Boolean(deploymentHint?.is_remote_host) ||
+    (typeof window !== 'undefined' &&
+      (!['localhost', '127.0.0.1', '[::1]', '::1', ''].includes(
+        String(window.location.hostname || '').toLowerCase(),
+      ) ||
+        new URLSearchParams(window.location.search).get('remote_oauth') === '1'));
+
+  const canAutoReadClipboard =
+    typeof window !== 'undefined' &&
+    Boolean(window.isSecureContext) &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.readText === 'function';
+
+  useEffect(() => {
+    if (
+      flow?.flow_id &&
+      flow.flow_mode !== 'device' &&
+      remoteBrowser &&
+      (flow.flow_mode === 'loopback' || flow.flow_mode === 'manual')
+    ) {
+      const frame = requestAnimationFrame(() => {
+        pasteInputRef.current?.focus?.({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    return undefined;
+  }, [flow?.flow_id, flow?.flow_mode, remoteBrowser]);
   const launchFlow = async ({
     flowMode,
     busyKey,
@@ -709,8 +829,19 @@ function OAuthAccountCard({
   const startOneClick = ({ openWindow = true } = {}) =>
     launchFlow({ flowMode: 'auto', busyKey: openWindow ? 'oneclick-open' : 'oneclick-link', openWindow });
 
-  const startDeviceFlow = () =>
-    launchFlow({ flowMode: 'device', busyKey: 'device', driveScope: 'drive_file' });
+  const startDeviceFlow = () => {
+    setScopeMode('drive_file');
+    return launchFlow({ flowMode: 'device', busyKey: 'device', driveScope: 'drive_file' });
+  };
+
+  const lastDeviceTriggerRef = useRef(externalDeviceTrigger);
+  useEffect(() => {
+    if (isDrive && externalDeviceTrigger > lastDeviceTriggerRef.current) {
+      lastDeviceTriggerRef.current = externalDeviceTrigger;
+      setShowReauth(true);
+      startDeviceFlow();
+    }
+  }, [isDrive, externalDeviceTrigger]);
 
   const startManual = () =>
     launchFlow({
@@ -748,19 +879,25 @@ function OAuthAccountCard({
     setError('');
     let clipText = '';
     try {
-      clipText = await readFromClipboard();
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+        clipText = await navigator.clipboard.readText();
+      } else {
+        clipText = await readFromClipboard();
+      }
     } catch (err) {
-      setError(
+      const msg =
         err?.code === 'clipboard_unavailable'
-          ? '当前浏览器不支持直接读取剪贴板，请在下方输入框粘贴'
-          : '浏览器未允许读取剪贴板，请在下方输入框按 Ctrl+V 或长按粘贴',
-      );
+          ? '当前浏览器环境不支持自动读取剪贴板，请在下方输入框直接粘贴回调链接'
+          : '剪贴板读取权限被拒绝，请在下方输入框按 Ctrl+V（或手机长按）粘贴回调地址';
+      setError(msg);
+      setNotice?.(msg);
       pasteInputRef.current?.focus();
       return;
     }
     const parsed = extractClipboardAuthInput(clipText);
     if (!parsed.ok) {
       setError(parsed.reason);
+      setNotice?.(parsed.reason);
       pasteInputRef.current?.focus();
       return;
     }
@@ -905,11 +1042,19 @@ function OAuthAccountCard({
       <ErrorBox error={error} />
 
       {isDrive && remoteBrowser && !flow && (!configured || showReauth) && (
-        <div className="row wrap">
-          <span className="muted small">远程授权 · Web 客户端可使用本站回调，桌面客户端可能需要粘贴回调地址。</span>
-          <Button className="mini-btn" onClick={() => setShowAdvanced(true)} disabled={!!busy}>
-            设备码与回调设置
-          </Button>
+        <div className="row between wrap" style={{ gap: '8px' }}>
+          <span className="muted small">
+            远程环境推荐：可直接启动免回调设备码授权（<code>drive.file</code> 模式），无需粘贴 127.0.0.1 地址。
+          </span>
+          <div className="row wrap" style={{ gap: '6px' }}>
+            <Button primary className="mini-btn" onClick={startDeviceFlow} disabled={!!busy || !canOneClick}>
+              <KeyRound size={13} />
+              {busy === 'device' ? '获取设备码中…' : '开始设备码授权'}
+            </Button>
+            <Button className="mini-btn" onClick={() => setShowAdvanced(true)} disabled={!!busy}>
+              高级设置
+            </Button>
+          </div>
         </div>
       )}
       {!configured ? (
@@ -1029,7 +1174,57 @@ function OAuthAccountCard({
               </span>
             </div>
 
-            {!isDevice && (
+            {!isDevice && (remoteBrowser && (flow.flow_mode === 'loopback' || flow.flow_mode === 'manual') ? (
+              <div className="oauth-remote-paste-prominent" role="region" aria-label="远程回调地址粘贴绑定">
+                <div className="row between wrap" style={{ gap: '6px' }}>
+                  <strong className="small">
+                    第 ② 步：粘贴浏览器跳转后的 <code>http://127.0.0.1...</code> 完整回调地址
+                  </strong>
+                  <span className="pill tone-info">127.0.0.1 无法访问属正常现象</span>
+                </div>
+                <small className="muted">
+                  在 Google 页面点击「允许」后，直接复制浏览器地址栏整段 <code>http://127.0.0.1:.../callback?code=...</code>，粘贴到下方输入框完成绑定：
+                </small>
+                {canAutoReadClipboard ? (
+                  <div className="row wrap" style={{ gap: '8px' }}>
+                    <Button
+                      primary
+                      onClick={readClipboardAndExchange}
+                      disabled={!!busy}
+                    >
+                      <Copy size={14} />
+                      {busy === 'exchange' ? '正在完成绑定…' : '从剪贴板一键读取并完成绑定'}
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="oauth-paste-http-hint">
+                    <span>请直接在下方已聚焦输入框按 <strong>Ctrl+V</strong>（手机长按）粘贴回调链接，点「确认绑定」即可完成</span>
+                  </div>
+                )}
+                <div className="input-action">
+                  <input
+                    ref={pasteInputRef}
+                    value={codeOrUrl}
+                    onChange={e => setCodeOrUrl(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && codeOrUrl.trim() && !busy) {
+                        e.preventDefault();
+                        exchangeManual();
+                      }
+                    }}
+                    placeholder="粘贴 127.0.0.1 回调链接或 code"
+                    aria-label="粘贴 Google OAuth 回调地址"
+                  />
+                  <Button
+                    primary={Boolean(codeOrUrl.trim())}
+                    onClick={() => exchangeManual()}
+                    disabled={!!busy || !codeOrUrl.trim()}
+                  >
+                    {busy === 'exchange' ? '绑定中…' : '确认绑定'}
+                  </Button>
+                </div>
+              </div>
+            ) : (
               <details
                 className="oauth-remote-fallback"
                 open={remoteFallbackOpen}
@@ -1042,23 +1237,25 @@ function OAuthAccountCard({
                   <small className="muted">
                     若 Drawing Studio 部署在远程 VPS，浏览器点允许后会停在 <code>127.0.0.1</code> 页面，复制地址栏完整链接后点下方按钮即可自动绑定：
                   </small>
-                  <div className="row wrap" style={{ gap: '8px' }}>
-                    <Button
-                      primary
-                      className="mini-btn"
-                      onClick={readClipboardAndExchange}
-                      disabled={!!busy}
-                    >
-                      <Copy size={13} />
-                      {busy === 'exchange' ? '正在完成绑定…' : '读取剪贴板并完成绑定'}
-                    </Button>
-                  </div>
+                  {canAutoReadClipboard && (
+                    <div className="row wrap" style={{ gap: '8px' }}>
+                      <Button
+                        primary
+                        className="mini-btn"
+                        onClick={readClipboardAndExchange}
+                        disabled={!!busy}
+                      >
+                        <Copy size={13} />
+                        {busy === 'exchange' ? '正在完成绑定…' : '从剪贴板一键读取并完成绑定'}
+                      </Button>
+                    </div>
+                  )}
                   <div className="input-action">
                     <input
                       ref={pasteInputRef}
                       value={codeOrUrl}
                       onChange={e => setCodeOrUrl(e.target.value)}
-                      placeholder="或手动粘贴 http://127.0.0.1:.../callback?code=... / 授权码"
+                      placeholder="粘贴 127.0.0.1 回调链接或 code"
                     />
                     <Button
                       onClick={() => exchangeManual()}
@@ -1069,7 +1266,7 @@ function OAuthAccountCard({
                   </div>
                 </div>
               </details>
-            )}
+            ))}
           </div>
         );
       })()}

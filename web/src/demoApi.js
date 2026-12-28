@@ -23,7 +23,7 @@ export {
 
 const getDefaultBaseUrl = () => {
   try {
-    return import.meta?.env?.BASE_URL || '/';
+    return import.meta.env.BASE_URL || '/';
   } catch {
     return '/';
   }
@@ -116,6 +116,7 @@ export async function demoDownload(path, name) {
         author: book?.author || 'Drawing Studio Demo',
         reading_direction: book?.reading_mode === 'rtl' ? 'rtl' : 'ltr',
         item_ids: book?.page_ids || ['demo-page-1'],
+        page_images: book?.page_ids?.map(id => state.gallery.find(g => g.id === id)?.url),
       },
       name || `${book?.title || 'manga'}.cbz`,
     );

@@ -887,3 +887,116 @@ class OAuthFlowManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('account2', web_err)
         self.assertNotIn('</script><img', web_err)
         self.assertIn('\\u003c/script>', web_err)
+
+    async def test_deployment_hint_remote_ip_vs_localhost_web_callback_and_drive_scope(self):
+        from .auth import Auth, digest
+        import time
+
+        old_db, old_rt, old_dr, old_mgr, old_auth = main.db, main.runtime, main.drive, main.oauth_flows, main.auth
+        db = Database(self.root / 'studio.sqlite3')
+        db.save('settings', {
+            'id': 'main',
+            'password_hash': 'x:y',
+            'colab_credentials_file': str(self.colab_path),
+            'drive_credentials_file': str(self.drive_path),
+        })
+        rt = Runtime(lambda: db.get('settings', 'main') or {})
+        dr = Drive(lambda: db.get('settings', 'main') or {})
+        mgr = OAuthFlowManager(rt, dr, time_fn=lambda: self.now)
+        main.db, main.runtime, main.drive, main.oauth_flows = db, rt, dr, mgr
+        main.auth = Auth(db)
+        session_tok = 'hint-test-session'
+        main.auth.sessions[digest(session_tok)] = time.time() + 3600
+        cookies = {'drawing_session': session_tok}
+
+        try:
+            mgr.save_shared_client({
+                'installed': {
+                    'client_id': 'desktop-hint-cid-123456.apps.googleusercontent.com',
+                    'client_secret': 'desktop-hint-sec',
+                    'redirect_uris': ['http://127.0.0.1:8765/callback'],
+                }
+            })
+
+            # 1. Localhost / 127.0.0.1 / [::1] -> is_remote_host=False, loopback mode
+            for local_base, expected_host in (
+                ('http://127.0.0.1:8000', '127.0.0.1'),
+                ('http://localhost:32768', 'localhost'),
+                ('http://[::1]:8000', '::1'),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=main.app),
+                    base_url=local_base,
+                    cookies=cookies,
+                ) as client:
+                    res = await client.get('/api/oauth/status')
+                    self.assertEqual(res.status_code, 200)
+                    payload = res.json()
+                    for key in ('colab', 'drive', 'active_colab_account', 'colab_accounts', 'shared_client', 'deployment_hint'):
+                        self.assertIn(key, payload)
+                    hint = payload['deployment_hint']
+                    self.assertEqual(hint['host'], expected_host)
+                    self.assertFalse(hint['is_remote_host'])
+                    self.assertEqual(hint['drive_recommended_mode'], 'loopback')
+                    self.assertEqual(hint['colab_recommended_mode'], 'loopback')
+
+            # 2. Remote IP with installed desktop client & drive.file scope -> device for Drive, loopback_paste for Colab
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=main.app),
+                base_url='http://203.0.113.88:32768',
+                cookies=cookies,
+            ) as remote_client:
+                r_remote = (await remote_client.get('/api/oauth/status')).json()
+                hint_remote = r_remote['deployment_hint']
+                self.assertEqual(hint_remote['host'], '203.0.113.88')
+                self.assertTrue(hint_remote['is_remote_host'])
+                self.assertEqual(hint_remote['drive_scope_mode'], 'drive.file')
+                self.assertEqual(hint_remote['drive_recommended_mode'], 'device')
+                self.assertEqual(hint_remote['colab_recommended_mode'], 'loopback_paste')
+                self.assertTrue(hint_remote['reason'])
+
+                # Full Drive scope does not support Google Device Code -> falls back to loopback_paste
+                r_full = (await remote_client.get('/api/oauth/status?drive_scope_mode=full')).json()
+                self.assertEqual(r_full['deployment_hint']['drive_scope_mode'], 'full')
+                self.assertEqual(r_full['deployment_hint']['drive_recommended_mode'], 'loopback_paste')
+                self.assertEqual(r_full['deployment_hint']['colab_recommended_mode'], 'loopback_paste')
+
+            # 3. Remote HTTPS domain with Web OAuth client & matching redirect URIs -> web_callback
+            mgr.save_shared_client({
+                'web': {
+                    'client_id': 'web-hint-cid-999999.apps.googleusercontent.com',
+                    'client_secret': 'web-hint-sec',
+                    'redirect_uris': [
+                        'https://draw.example.com/api/oauth/drive/callback',
+                        'https://draw.example.com/api/oauth/colab/callback',
+                    ],
+                }
+            })
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=main.app),
+                base_url='http://127.0.0.1:8000',
+                cookies=cookies,
+            ) as proxy_client:
+                r_web = (await proxy_client.get(
+                    '/api/oauth/status',
+                    headers={'X-Forwarded-Host': 'draw.example.com', 'X-Forwarded-Proto': 'https'},
+                )).json()
+                hint_web = r_web['deployment_hint']
+                self.assertEqual(hint_web['host'], 'draw.example.com')
+                self.assertTrue(hint_web['is_remote_host'])
+                self.assertEqual(hint_web['drive_recommended_mode'], 'web_callback')
+                self.assertEqual(hint_web['colab_recommended_mode'], 'web_callback')
+
+                # Mismatched host on web client falls back cleanly instead of recommending broken web_callback
+                r_mismatch = (await proxy_client.get(
+                    '/api/oauth/status',
+                    headers={'X-Forwarded-Host': 'other-host.example.com:8443', 'X-Forwarded-Proto': 'https'},
+                )).json()
+                hint_mm = r_mismatch['deployment_hint']
+                self.assertEqual(hint_mm['host'], 'other-host.example.com')
+                self.assertTrue(hint_mm['is_remote_host'])
+                self.assertEqual(hint_mm['drive_recommended_mode'], 'device')
+                self.assertEqual(hint_mm['colab_recommended_mode'], 'loopback_paste')
+        finally:
+            await mgr.aclose()
+            main.db, main.runtime, main.drive, main.oauth_flows, main.auth = old_db, old_rt, old_dr, old_mgr, old_auth

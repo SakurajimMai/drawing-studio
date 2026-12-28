@@ -1,5 +1,5 @@
 import React from 'react';
-import { Film, Layers, FileText, Sparkles } from 'lucide-react';
+import { AlertTriangle, Bot, Cpu, Film, Layers, FileText, RefreshCw, Sparkles } from 'lucide-react';
 import { Button, Field } from '../../ui';
 import { isVideoPipeline } from './useCreativeStudioState';
 
@@ -45,7 +45,9 @@ export function StudioPipelineHeader({
               <strong>
                 {videoPipe ? <Film size={15} /> : <Layers size={15} />}
                 <span className="pipeline-long">{pipe.name}</span>
-                <span className="pipeline-short">{{comic: '漫画', doujinshi: '同人志', short_drama: '短剧'}[pipe.id] || pipe.name}</span>
+                <span className="pipeline-short">
+                  {{ comic: '漫画', doujinshi: '同人志', short_drama: '短剧' }[pipe.id] || pipe.name}
+                </span>
               </strong>
               <small>{pipe.subtitle}</small>
             </button>
@@ -56,7 +58,9 @@ export function StudioPipelineHeader({
       <div className="studio-blueprint-bar">
         <div className="row between wrap" style={{ gap: '8px' }}>
           <div className="row" style={{ gap: '6px', minWidth: '210px' }}>
-            <span className="small muted" style={{ whiteSpace: 'nowrap' }}>归档项目：</span>
+            <span className="small muted" style={{ whiteSpace: 'nowrap' }}>
+              归档项目：
+            </span>
             <input
               aria-label="工坊归档项目名"
               value={project}
@@ -73,27 +77,30 @@ export function StudioPipelineHeader({
           </div>
         </div>
         {(activePipeline?.recommended_workflows || []).length > 0 && (
-          <details><summary className="muted small">配套工作流 · {activePipeline.recommended_workflows.length}</summary>
-          <div className="row wrap" style={{ gap: '6px', alignItems: 'center' }}>
-            {activePipeline.recommended_workflows.map(wfId => {
-              const wfObj = allWorkflows.find(w => w.id === wfId);
-              return (
-                <button
-                  key={wfId}
-                  type="button"
-                  className="pill tone-ok"
-                  style={{ cursor: 'pointer' }}
-                  title="点击加载该专精工作流到主绘图面板"
-                  onClick={() => {
-                    onSelectWorkflow?.(wfId);
-                    onClose?.();
-                  }}
-                >
-                  {wfObj?.name ? wfObj.name.split(' · ')[0] : wfId}
-                </button>
-              );
-            })}
-          </div>
+          <details>
+            <summary className="muted small">
+              配套工作流 · {activePipeline.recommended_workflows.length}
+            </summary>
+            <div className="row wrap" style={{ gap: '6px', alignItems: 'center' }}>
+              {activePipeline.recommended_workflows.map(wfId => {
+                const wfObj = allWorkflows.find(w => w.id === wfId);
+                return (
+                  <button
+                    key={wfId}
+                    type="button"
+                    className="pill tone-ok"
+                    style={{ cursor: 'pointer' }}
+                    title="点击加载该专精工作流到主绘图面板"
+                    onClick={() => {
+                      onSelectWorkflow?.(wfId);
+                      onClose?.();
+                    }}
+                  >
+                    {wfObj?.name ? wfObj.name.split(' · ')[0] : wfId}
+                  </button>
+                );
+              })}
+            </div>
           </details>
         )}
       </div>
@@ -103,8 +110,8 @@ export function StudioPipelineHeader({
 
 /**
  * Stage 2: Script-to-Storyboard Director Panel.
- * Supports 0-CU deterministic local breakdown or LLM Studio director expansion,
- * plus inline preview/navigation of existing structured shots.
+ * Clearly badges "本地规则拆镜" vs "AI 导演拆镜" and provides a fallback notice +
+ * 1-click "用大模型重新精拆" action when LLM fell back to local rules.
  */
 export default function StoryboardDirectorPanel({
   pipelineId,
@@ -124,6 +131,8 @@ export default function StoryboardDirectorPanel({
   useLlm,
   onChangeUseLlm,
   llmRuntime,
+  storyboardSource = '',
+  storyboardFallbackNote = '',
   shots,
   onUpdateShot,
   busyMsg,
@@ -133,12 +142,32 @@ export default function StoryboardDirectorPanel({
 }) {
   const hasCustomAspect = aspect && !STANDARD_ASPECT_OPTIONS.some(([val]) => val === aspect);
   const llmReady = llmRuntime?.state === 'ready';
+  const isAiStoryboard = storyboardSource === 'llm';
+  const isFallback = storyboardSource === 'local_fallback' || Boolean(storyboardFallbackNote);
 
   return (
     <div className="stack">
       <div className="row between wrap" style={{ gap: '8px' }}>
         <div>
-          <h3>剧本与小说段落拆镜车间</h3>
+          <div className="row wrap" style={{ gap: '8px' }}>
+            <h3>剧本与小说段落拆镜车间</h3>
+            {shots.length > 0 && (
+              <span
+                className={`pill ${isAiStoryboard ? 'tone-ok' : isFallback ? 'tone-warn' : 'tone-info'}`}
+                data-testid="storyboard-source-badge"
+              >
+                {isAiStoryboard ? (
+                  <>
+                    <Bot size={12} /> AI 导演拆镜
+                  </>
+                ) : (
+                  <>
+                    <Cpu size={12} /> 本地规则拆镜
+                  </>
+                )}
+              </span>
+            )}
+          </div>
           <p className="muted small">
             支持「角色名：台词」剧本格式或小说自然段描写，自动匹配步骤 1 中的角色卡并补齐景别递进与负向防污染词。
           </p>
@@ -151,6 +180,29 @@ export default function StoryboardDirectorPanel({
           填入行业标准示例剧本
         </Button>
       </div>
+
+      {isFallback && (
+        <div className="studio-fallback-banner" role="status">
+          <div className="row wrap" style={{ gap: '8px', flex: 1, minWidth: 0 }}>
+            <AlertTriangle size={16} />
+            <div style={{ flex: 1, minWidth: 180 }}>
+              <strong>当前分镜来自「本地规则拆镜」（大模型降级回退）</strong>
+              <small className="muted" style={{ display: 'block' }}>
+                {storyboardFallbackNote || 'LLM Studio 未开机或响应超时，已使用 0 CU 本地结构化规则完成拆镜。'}
+              </small>
+            </div>
+          </div>
+          <Button
+            primary={llmReady}
+            className="mini-btn"
+            disabled={!!busyMsg}
+            onClick={() => onBreakdown({ forceLlm: true })}
+          >
+            <RefreshCw size={13} />
+            用大模型重新精拆
+          </Button>
+        </div>
+      )}
 
       <Field label="剧情梗概 / 分场剧本">
         <textarea
@@ -166,14 +218,18 @@ export default function StoryboardDirectorPanel({
         <Field label="视觉渲染风格与配套底模">
           <select value={stylePreset} onChange={e => onChangeStylePreset(e.target.value)}>
             {stylePresets.map(sp => (
-              <option key={sp.id} value={sp.id}>{sp.label}</option>
+              <option key={sp.id} value={sp.id}>
+                {sp.label}
+              </option>
             ))}
           </select>
         </Field>
         <Field label="画幅比例（短剧自动 32 倍数对齐 H3）">
           <select value={aspect} onChange={e => onChangeAspect(e.target.value)}>
             {STANDARD_ASPECT_OPTIONS.map(([val, label]) => (
-              <option key={val} value={val}>{label}</option>
+              <option key={val} value={val}>
+                {label}
+              </option>
             ))}
             {hasCustomAspect && <option value={aspect}>{aspect}（蓝图自定义画幅）</option>}
           </select>
@@ -198,16 +254,15 @@ export default function StoryboardDirectorPanel({
               <span className="small">自动编排「三视图设定页 + B5 彩封 + 高潮跨页 CG」</span>
             </label>
           )}
-          <label className="row" style={{ gap: '8px', cursor: llmReady ? 'pointer' : 'default' }}>
+          <label className="row" style={{ gap: '8px', cursor: 'pointer' }}>
             <input
               type="checkbox"
-              disabled={!llmReady}
-              checked={useLlm && llmReady}
+              checked={Boolean(useLlm)}
               onChange={e => onChangeUseLlm(e.target.checked)}
             />
             <span className="small">
-              使用 LLM Studio 智能导演扩写分镜
-              {llmReady ? '（GPU 已就绪）' : '（当前未开机 · 默认用 0 CU 本地结构化引擎）'}
+              启用 AI 导演拆镜（LLM Studio）
+              {llmReady ? ' · GPU 已就绪' : ' · 未开机时自动降级本地规则拆镜'}
             </span>
           </label>
         </div>
@@ -216,16 +271,33 @@ export default function StoryboardDirectorPanel({
       {shots.length > 0 && (
         <div className="studio-char-card">
           <div className="row between wrap" style={{ gap: '8px' }}>
-            <small className="muted">
-              当前草稿已含 <strong>{shots.length}</strong> 个{isVideoMode ? '镜头' : '分格'}（可直接在下方快速修订对白，或进入步骤 3 批量出图）：
-            </small>
-            <Button className="mini-btn" onClick={onJumpToGenerate}>
-              直接进入步骤 3 ({shots.length})
-            </Button>
+            <div className="row wrap" style={{ gap: '6px' }}>
+              <small className="muted">
+                当前草稿已含 <strong>{shots.length}</strong> 个{isVideoMode ? '镜头' : '分格'}：
+              </small>
+              <span className={`pill ${isAiStoryboard ? 'tone-ok' : 'tone-info'}`}>
+                {isAiStoryboard ? 'AI 导演拆镜' : '本地规则拆镜'}
+              </span>
+            </div>
+            <div className="row wrap" style={{ gap: '6px' }}>
+              {!isAiStoryboard && (
+                <Button
+                  className="mini-btn"
+                  disabled={!!busyMsg}
+                  onClick={() => onBreakdown({ forceLlm: true })}
+                >
+                  <Bot size={13} />
+                  用大模型重新精拆
+                </Button>
+              )}
+              <Button className="mini-btn" onClick={onJumpToGenerate}>
+                直接进入步骤 3 ({shots.length})
+              </Button>
+            </div>
           </div>
           <div className="stack" style={{ gap: '6px' }}>
             {shots.slice(0, 6).map((shot, idx) => (
-              <div key={idx} className="row wrap" style={{ gap: '8px', alignItems: 'center' }}>
+              <div key={shot.shotId || idx} className="row wrap" style={{ gap: '8px', alignItems: 'center' }}>
                 <span className="pill tone-muted">{shot.title}</span>
                 <input
                   aria-label={`快速编辑 ${shot.title} 台词`}
@@ -249,7 +321,7 @@ export default function StoryboardDirectorPanel({
 
       <div className="row between wrap" style={{ gap: '8px' }}>
         <Button onClick={onPrevStage}>上一步：角色设定</Button>
-        <Button primary disabled={!!busyMsg} onClick={onBreakdown}>
+        <Button primary disabled={!!busyMsg} onClick={() => onBreakdown()}>
           <Sparkles size={15} />
           拆解为结构化分镜表
         </Button>
