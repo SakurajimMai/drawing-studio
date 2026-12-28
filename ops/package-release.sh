@@ -44,13 +44,15 @@ WINDOWS_GUIDE = (
     "2. 如访问 Google OAuth / Drive / Civitai 需要本地代理，可用 PowerShell 指定参数：\r\n"
     "   powershell -ExecutionPolicy Bypass -File ops\\start-windows.ps1 -Port 7860 -Proxy http://127.0.0.1:7890\r\n"
     "3. 首次启动会自动创建 .venv、检查并安装依赖、合并已有 NO_PROXY、前台托管 uvicorn，\r\n"
-    "   并在终端输出与保存初始管理员密码到 data\\admin-password，同时自动打开浏览器。\r\n"
-    "4. 内置独立 CLI 工具（支持 --civitai 直拉、工作流缺模、资源包与 LLM 部署）：\r\n"
-    "   python ops\\download_models.py --help\r\n"
-    "   python ops\\deploy_llm.py --help\r\n\r\n"
-    "【首次授权 & 扩展文档】\r\n"
+    "   并在终端输出与保存初始管理员密码到 data\\admin-password，自动打开 http://127.0.0.1:7860。\r\n"
+    "4. 内置独立 CLI 工具（Windows 默认端口为 7860，调用时请加 --base-url http://127.0.0.1:7860 或设 DRAWING_URL）：\r\n"
+    "   .venv\\Scripts\\python ops\\download_models.py --base-url http://127.0.0.1:7860 --help\r\n"
+    "   .venv\\Scripts\\python ops\\deploy_llm.py --base-url http://127.0.0.1:7860 --help\r\n\r\n"
+    "【首次授权、多页漫画 & MCP / 扩展文档】\r\n"
     "- GCP OAuth 极简一键授权指南：docs\\OAUTH_SETUP.md\r\n"
+    "- 全自动多页漫画使用指南：docs\\automatic-comics.md\r\n"
     "- 模块化架构与插件/JSON 热扩展开发指南：docs\\EXTENSIBILITY.md\r\n"
+    "- API 密钥与 MCP 接入（Python 3.11+ 启用 /mcp）：打开网页端「设置 → API 密钥与 MCP」\r\n"
     "- 可选视频封面/短剧拼接支持（建议安装 FFmpeg）：winget install Gyan.FFmpeg\r\n"
     "- 数据位于 data\\，凭据位于 config\\private\\，升级请保留这两个目录。\r\n"
 ).encode("utf-8")
@@ -65,9 +67,11 @@ MACOS_GUIDE = (
     "1. 解压本压缩包后，直接双击根目录的 start-macos.command（或终端执行 bash start-macos.command）。\n"
     "   如遇 macOS Gatekeeper 拦截，可在终端执行：xattr -dr com.apple.quarantine . && bash start-macos.command\n"
     "2. 首次启动会自动创建 .venv、安装依赖、生成初始密码至 data/admin-password 并自动打开 http://127.0.0.1:8790。\n\n"
-    "【首次授权 & 扩展文档】\n"
+    "【首次授权、多页漫画 & MCP / 扩展文档】\n"
     "- GCP OAuth 极简一键授权指南：docs/OAUTH_SETUP.md\n"
+    "- 全自动多页漫画使用指南：docs/automatic-comics.md\n"
     "- 模块化架构与插件/JSON 热扩展开发指南：docs/EXTENSIBILITY.md\n"
+    "- API 密钥与 MCP 接入（Python 3.11+ 启用 /mcp）：打开网页端「设置 → API 密钥与 MCP」\n"
     "- 数据位于 data/，凭据位于 config/private/，升级请保留这两个目录。\n"
 ).encode("utf-8")
 
@@ -98,8 +102,21 @@ def collect_common_files() -> list[Path]:
         if p.is_file() and not p.name.endswith(".pyc"):
             rels.append(p.relative_to(root))
 
-    for p in sorted((root / "docs").glob("*.md")):
-        rels.append(p.relative_to(root))
+    tracked_docs = None
+    if (root / ".git").exists():
+        import subprocess
+        res = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--", "docs/*.md"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if res.returncode == 0:
+            tracked_docs = [Path(entry) for entry in res.stdout.split("\0") if entry.strip()]
+    for p in (tracked_docs if tracked_docs is not None else sorted((root / "docs").glob("*.md"))):
+        if (root / p).is_file():
+            rels.append(p if not p.is_absolute() else p.relative_to(root))
 
     for p in sorted((root / "web" / "dist").rglob("*")):
         if p.is_file():

@@ -48,3 +48,12 @@
 - 修改视觉描述、画面提示词、景别或角色后，本格需要重新生成或换图。单独重绘会只提交这一格，其他格已齐时自动更新对应整页。
 - 已上架的旧页会保留到新页制作完成。手动调整过书架页序时，工坊保留该册并提供「另存新册」。删除制作记录会保留图库素材和已发布漫画。
 - 同一作品建议一次只在一个窗口内编辑。冲突时刷新取回服务器版本。原始素材、制作记录和书架各自保存，CBZ 只包含合成整页与书目数据。
+
+## 通过 MCP 驱动多页漫画
+
+外部 Coding Agent（Claude Code、Codex、VS Code 等，在 **设置 → API 密钥与 MCP** 配置 `/mcp` 与 `ds-` 密钥）可直接读写与网页工坊同一套多页漫画记录：
+
+1. `create_comic`：提交标题、剧本、归档项目（`project`）、刊物类型 `kind`（`comic` 对应「漫画·条漫」/ `doujinshi` 对应「同人志成册」）、画风（`webtoon_color` / `manga_bw` / `doujin_b5`）、阅读方向（`rtl` / `ltr`）及可选 `target_pages` / `panels_per_page`，**仅保存为草稿**（0 CU，不直接启动 GPU），在对应类型工坊的作品选择框中可立即打开同一份草稿。
+2. `get_comic` / `list_comics`：按 `1` 起始页码查看章节划分、当前 `revision` 版本号及每页分格的画面与对白。
+3. `edit_comic_panel`：携带最新 `revision` 及 `1` 起始的 `page` 与 `panel` 编号，将图库已有图片（`image_id`）绑定到分格或修改对白（`dialogue`，最多 36 字）。
+4. `start_comic` / `pause_comic`：确认无误后调用 `start_comic`（传入最新 `revision`），后台仅为缺图分格排队生图、合成整页并自动上架至「图库 → 漫画」书架；`pause_comic` 可在当前步骤完成后安全暂停。

@@ -4,7 +4,7 @@
 
 # Drawing Studio
 
-**ComfyUI AI 绘图/视频 · 漫画/同人志/AI 短剧四阶段创作工坊 · 独立漫画书架与沉浸式阅读器 · Civitai LoRA 在线搜索直拉 Drive · 私有大模型 LLM 托管（Qwen4 NInfer / Essay Humanizer v2.0）· 极简一键 OAuth 登录 · 零侵入插件热扩展**
+**ComfyUI AI 绘图/视频 · 漫画/同人志/AI 短剧创作工坊（全自动多页 + 四阶段精修）· 独立漫画书架与沉浸式阅读器 · Civitai LoRA 在线搜索直拉 Drive · 私有大模型 LLM 托管（Qwen4 NInfer / Essay Humanizer v2.0）· Streamable HTTP MCP 接入 · 极简一键 OAuth 登录 · 零侵入插件热扩展**
 
 **简体中文** · [English](./README_EN.md)
 
@@ -14,7 +14,7 @@
 [![Workflows](https://img.shields.io/badge/Workflows-45_Built--in_(37_JSON_%2B_8_Native)-0ea5e9.svg?style=flat-square)](#进阶参考与技术细节)
 [![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#快速部署)
 
-[核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [创作工坊](#创作工坊漫画--同人志--ai-短剧) · [界面预览](#界面预览) · [快速部署](#快速部署) · [API 与 CLI](#api-与-cli-使用示例) · [模块化与插件扩展](#模块化架构与插件扩展)
+[核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [创作工坊](#创作工坊漫画--同人志--ai-短剧) · [界面预览](#界面预览) · [快速部署](#快速部署) · [MCP 与 API](#api-与-cli-使用示例) · [模块化与插件扩展](#模块化架构与插件扩展)
 
 <br />
 
@@ -22,7 +22,7 @@
   <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio 绘图工作台（深色桌面版）" width="100%" />
 </a>
 
-> **[体验在线交互前端 Demo（GitHub Pages）](https://sakurajimmai.github.io/drawing-studio/)**（或本地 `npm run build:demo`）— 纯浏览器本地模拟，**零算力消耗**，开箱体验 **6 大工作台**、**45 个内置工作流**、**四阶段创作工坊**、**画廊与漫画/同人志分离书架及沉浸式阅读器**、**Civitai 在线拉取**、**一键 OAuth 向导**与 **LLM Studio**。
+> **[体验在线交互前端 Demo（GitHub Pages）](https://sakurajimmai.github.io/drawing-studio/)**（或本地 `npm run build:demo`）— 纯浏览器本地模拟，**零算力消耗**，开箱体验 **6 大工作台**、**45 个内置工作流**、**全自动多页漫画《准点》与四阶段创作工坊**、**画廊与漫画/同人志分离书架及沉浸式阅读器**、**Civitai 在线拉取**、**一键 OAuth 向导**、**API 密钥与 MCP 面板**及 **LLM Studio**。
 
 </div>
 
@@ -37,7 +37,7 @@
 | **算力、存储、控制面解耦** | 控制面仅需 FastAPI + SQLite WAL + React/Vite；Colab 关机状态下依然随时管图库、搜 Civitai 下模、0 CU 拆镜拼版；Colab 与 Drive 支持**独立账号极简一键链接登录**。 |
 | **100% 保留原生 ComfyUI + 双推理引擎** | 常驻表单与 `ui_schema` 动态参数面板映射高频控制（支持 API Format & LiteGraph JSON 导入），魔改连线一键直达 `/comfy/`；内建 **LLM Studio** 托管 `NInfer` 与 `llama.cpp`，双实例隔离。 |
 | **漫剧与短剧全链路闭环** | 角色设定表锁定 → 0 CU 本地 / LLM 剧本拆镜 → 分区注意力防串色 / MOSS 坐标多格生图 → 半色调网点 + 对白气泡拼版上架独立「漫画 · 同人志」书架沉浸阅读或导出 `.cbz` / MiniMax H3 竖屏短剧拼接成片 → 归档 Google Drive。 |
-| **高内聚模块化、零侵入热扩展** | 单库 `studio.sqlite3` 持久化，网页 UI 与 OpenAI 兼容 `/v1/*` 共享队列与模型库；前后端分层解耦，支持 `data/extensions/*.json` 声明式热重载扩展与 `data/plugins/*.py` 插件沙箱。 |
+| **高内聚模块化、零侵入热扩展** | 单库 `studio.sqlite3` 持久化，网页 UI、Streamable HTTP `/mcp`（19 个类型化工具）与 OpenAI 兼容 `/v1/*` 共用同一把 `ds-` 密钥、任务队列与模型库；前后端分层解耦，支持 `data/extensions/*.json` 声明式热重载扩展与 `data/plugins/*.py` 插件沙箱。 |
 
 ---
 
@@ -45,14 +45,14 @@
 
 | 工作台 | 核心能力 |
 | :--- | :--- |
-| **🎨 绘图 (`Draw`) & 创作工坊** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious、MiniMax H3 双路线视频、SeedVR2 精修；内置**四阶段「创作工坊」**、MOSS 坐标排版、混排分镜批量解析、涂鸦蒙版、多 LoRA 触发词胶囊一键插入及 `ui_schema` 动态扩展参数面板。 |
+| **🎨 绘图 (`Draw`) & 创作工坊** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious、MiniMax H3 双路线视频、SeedVR2 精修；内置**全自动多页漫画工坊**与**四阶段「创作工坊」**、最近产出快捷条、MOSS 坐标排版、混排分镜批量解析、涂鸦蒙版、多 LoRA 触发词胶囊一键插入及 `ui_schema` 动态扩展参数面板。 |
 | **⏳ 任务 (`Tasks`)** | 提交即冻结计算图快照，支持服务端分页历史、失败/取消保留 `.part` 续传进度条、多维度耗时长统计、全局可收起悬浮任务卡与 SSE 实时推送。 |
 | **📦 模型 (`Models`) & Civitai 中心** | 自动扫描 Google Drive 14 类目录；内置 **Civitai LoRA 在线搜索、任意链接 / Version ID / AIR (`urn:air:...`) 解析与一键拉取至 Drive**（`0600` Token 持久化），以及 HuggingFace / `hf-mirror` / URL `8 MiB` 零盘流式直传。 |
-| **🖼️ 图库 & 漫画书架 (`Gallery & Manga`)** | **画廊、视频、漫画三个视图**。画廊默认自动隔离漫画页与拼版原稿，提供三层分级加载（`512×768` 缩略图 → `1600px` 预览 512 MB LRU → 无损原片 256 MB LRU & HTTP 206 视频流）、项目归档、参数复用、抽帧/视频裁剪拼接与一键编入漫画册；「漫画 · 章节与同人志」书架支持已完成多页项目按 `P01→Pn` 智能页序自动成册上架（单册最高 `300` 页），内置全屏沉浸式阅读器（支持日漫右翻 `RTL` / 国漫左翻 `LTR` / 宽屏双页跨页与封面独立偏移 / 条漫竖屏无缝卷轴、真实布局框无裁剪缩放、阅读进度记忆、兼容中文数字话数的同系列上下话直跳、未成册项目发现及标准 `.cbz` 导入/导出）。 |
+| **🖼️ 图库 & 漫画书架 (`Gallery & Manga`)** | **画廊、视频、漫画三个视图**。画廊默认自动隔离漫画页与拼版原稿，提供三层分级加载（`512×768` 缩略图 → `1600px` 预览 512 MB LRU → 无损原片 256 MB LRU & HTTP 206 视频流）、项目归档、参数复用、删图前刊物缺页影响预检、抽帧/视频裁剪拼接与一键编入漫画册；「漫画 · 章节与同人志」书架支持按项目与话号将从 `P01` 连续编号的多页作品智能成册上架（单册最高 `300` 页），内置全屏沉浸式阅读器（支持日漫右翻 `RTL` / 国漫左翻 `LTR` / 宽屏双页跨页与封面独立偏移 / 条漫竖屏无缝卷轴、真实布局框无裁剪缩放、已缓存页面保活与有界回退、跨设备阅读进度与书签同步、兼容中文数字话数的同系列上下话直跳、未成册项目发现及完整保留话号/阅读偏好的标准 `.cbz` 导入/导出）。 |
 | **🖥️ 机器与额度 (`Machine`)** | 多 Colab 账号槽位热切换、原生排队抢卡防降级、`High-RAM` 切换、ComfyUI 双端口 `8188/8189` 并发与生图/LLM 分账 CU 消耗账本。 |
 | **🧠 大模型 (`LLM Studio`)** | NInfer（Qwen4 35B-A3B L4 256K / G4 512K 满血）+ llama.cpp（Essay Humanizer v2.0 论文去 AI 味 / Qwen3.8 GGUF），OpenAI Chat / Completions / Embeddings / Responses API，Keep-Alive WS 代理池、长 Prefill SSE 心跳与可选 FRP 直连。 |
 
-> **📱 全站桌面端与移动端响应式体验**：移动端自动启用底部固定安全区主导航（含运行任务角标与 LLM 在线呼吸灯）、Bottom-Sheet 抽屉弹窗、44px+ 触控热区适配，以及设置页交互式 cURL / Python API 调用代码生成器。
+> **📱 全站桌面端与移动端响应式体验**：移动端自动启用底部固定安全区主导航（含运行任务角标与 LLM 在线呼吸灯）、Bottom-Sheet 抽屉弹窗、44px+ 触控热区适配，以及统一 **「设置 → API 密钥与 MCP」** 接入中心（支持 4 类 MCP 客户端配置生成、0 CU 在线握手测试、交互式 `cURL` / `Python` 代码生成器与纯 HTTP 环境剪贴板兼容）。
 
 ---
 
@@ -60,7 +60,7 @@
 
 **[全自动多页漫画](docs/automatic-comics.md)** 可从「绘图 → 漫画·条漫」或「同人志成册」进入。选择「全自动多页」，输入剧情并选择角色、画风和阅读方向，可先预览分镜，也可以直接制作。后台逐格出图、拼版嵌字，按话上架，支持暂停续做、单格重绘和 CBZ 下载。使用已有图库图可跳过对应生图任务。
 
-点击绘图台顶栏 **「创作工坊」** 即可进入可视化四阶段工业流水线（无需启动 GPU 即可在 **0 CU** 下完成剧本拆镜、网点拼版嵌字与电子书打包）：
+从绘图台顶部的 **「剧集与漫本创作工坊」** 卡片点击 **「漫画·条漫」 / 「同人志成册」 / 「AI 短剧」**（默认进入「手动分格」模式）即可使用可视化四阶段工业流水线（无需启动 GPU 即可在 **0 CU** 下完成剧本拆镜、网点拼版嵌字与电子书打包）：
 
 | 阶段 | 核心能力与内置工作流 |
 | :--- | :--- |
@@ -73,10 +73,10 @@
 
 ## 项目续作与阅读
 
-- **项目中心**按作品和章节在当前浏览器自动保存草稿，角色库也保存在本机。使用「版本」手动在工作室服务器保存快照，恢复时会创建副本。快照记录素材编号，清理原图前请另行备份。演示版的版本仅存于浏览器。
-- **分镜与成片**支持按镜头续交未完成的批次，拖动分格和气泡，调整图层、裁切和字号。短剧时间轴可以设置每段的起止秒数、原声音量和字幕。烧录字幕需要带 `drawtext` 的 FFmpeg 及对应语言的字体。
-- **成册**按项目和话号分组。每组至少有两张明确编号的图片，且占比达到 75%，才会按从第 1 页开始的连续页码自动上架。缺号、重号或超过 300 页时请手动核对。修改简介、收藏和封面会保留自动同步，重排页序会切换为手动编排。
-- **阅读**可按系列、最近阅读、书签和未读更新筛选。连接同一工作室的设备共享阅读进度、条漫滚动位置和书签。删除已成册原图前会列出受影响的页码。工坊和书架均支持单册最多 300 页的 CBZ，导入本应用导出的包可恢复话号、类型与阅读方向。
+- **项目中心**按作品和章节在当前浏览器自动保存草稿；**角色库**默认保存在工作室服务器（`/api/studio/characters`）跨设备共享，首次打开会自动迁移旧版浏览器本机角色，并在离线或演示模式下回退本机缓存。使用「版本」（`/api/studio/versions`）手动在服务器保存快照，恢复时会创建独立草稿副本。快照记录素材编号，清理原图前请另行备份。演示版的版本仅存于浏览器。
+- **分镜与成片**支持实时查看单镜生图进度并按镜头续交未完成的批次，通过可视化缩略图选图，拖动或互换分格与气泡，调整图层、裁切和字号。短剧时间轴可以设置每段的起止秒数、原声音量和字幕，并支持**一键导出 `.srt` 外挂字幕**；烧录内嵌字幕需要带 `drawtext` 的 FFmpeg 及对应语言的字体。
+- **成册**按项目和话号分组。每组至少有两张明确编号的图片，且占比达到 75%，才会按从第 1 页开始的连续页码自动上架。缺号、重号或超过 300 页时请手动核对；导出缺页残本前会拦截提醒。修改简介、收藏和封面会保留自动同步，重排页序会切换为手动编排。
+- **阅读**可按系列、最近阅读、书签和未读更新筛选。连接同一工作室的设备共享阅读进度、条漫滚动位置和书签（单册最多 30 条）。删除已成册原图前会列出受影响的刊物与页码。工坊和书架均支持单册最多 300 页的 CBZ，导入本应用导出的包可完整恢复话号、刊物类型与条漫/左右翻阅读方向。
 
 ## 界面预览
 
@@ -154,7 +154,7 @@
 | 运行环境 | 推荐方式 | 说明 |
 | :--- | :--- | :--- |
 | **Android 手机** | Release APK 或按 [android/README.md](./android/README.md) 编译 | 一体化内置 Python 3.12 + FastAPI + React + `45` 个内置工作流，开箱免配环境 |
-| **Windows 10/11** | 双击 [ops/start-windows.bat](./ops/start-windows.bat) | 自动建 `.venv`、装依赖、合并 `NO_PROXY` 前台托管 `uvicorn` 与自动弹窗 |
+| **Windows 10/11** | 双击 [ops/start-windows.bat](./ops/start-windows.bat) | 自动建 `.venv`、装依赖、合并 `NO_PROXY` 前台托管 `uvicorn`（默认监听 `127.0.0.1:7860`）与自动弹窗 |
 | **macOS** | 双击 [ops/start-macos.command](./ops/start-macos.command) | 自动检测 Python 3.10+、装依赖、拉起浏览器控制台 |
 | **Linux / VPS** | `docker compose up -d --build` | 单容器常驻（内置 `ffmpeg` 与 `fonts-wqy-microhei` 嵌字字体），默认监听 `127.0.0.1:8790` |
 | **Android Termux** | 一行脚本 [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | 支持 `--lan` 局域网与 Termux:Widget 桌面图标，详见 [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
@@ -196,7 +196,7 @@ curl -fsSL https://raw.githubusercontent.com/SakurajimMai/drawing-studio/main/op
 登录后进入右上角 **设置 → 账号授权**：
 - **全局仅需上传一次 `client_secret.json`**：Google Drive 与所有 Google Colab 多账号槽位自动共享客户端凭证；
 - **点开链接即完成登录**：支持本机 `127.0.0.1` 自动回环回调监听与前端自动轮询（点「允许」后 1～2 秒自动绑定为 `0600` 私有凭据，免填 Redirect URI、免粘贴授权码）；
-- **远程 VPS 与免 7 天过期支持**：纯 IP 无域名服务器支持「剪贴板一键完成绑定」与免回调设备码（Device Flow）；Drive 支持切换 **`drive.file` 非敏感权限模式**（发布 GCP 正式版无需人工审核，彻底告别 Testing 模式 7 天 Token 过期）。
+- **远程 VPS 智能引导与免 7 天过期支持**：纯 IP / 云主机访问时自动弹出远程环境智能授权引导（支持 Drive `drive.file` 免回调设备码与 Colab/完整网盘 2 步回调链接粘贴绑定，兼容纯 HTTP 剪贴板）；Drive 切换 **`drive.file` 非敏感权限模式**后可在 GCP 免人工审核发布正式版，彻底告别 Testing 模式 7 天 Token 过期。
 - 完整图文指引见 👉 **[docs/OAUTH_SETUP.md · GCP OAuth 一键授权配置指南](./docs/OAUTH_SETUP.md)**。
 
 ---
@@ -219,13 +219,13 @@ curl -fsSL https://raw.githubusercontent.com/SakurajimMai/drawing-studio/main/op
 
 ```mermaid
 flowchart LR
-    Client["浏览器 PWA / 移动端<br/>外部 Coding Agent · OpenAI SDK"]
-    CP["Drawing Studio 控制面 (FastAPI + SQLite WAL)<br/>• Auth (scrypt + 持久化 Session + ds- API Key)<br/>• 任务队列 & 双端口/双引擎隔离调度<br/>• 三层分级图库 (512M/256M LRU)<br/>• 模型流式上传器 (8 MiB 有界缓冲)"]
+    Client["浏览器 PWA / 移动端<br/>MCP 客户端 · Coding Agent · OpenAI SDK"]
+    CP["Drawing Studio 控制面 (FastAPI + SQLite WAL)<br/>• Auth (scrypt + 持久化 Session + ds- API Key)<br/>• Streamable HTTP MCP (/mcp · 19 个工具)<br/>• 任务队列 & 双端口/双引擎隔离调度<br/>• 三层分级图库 & 漫画书架 (512M/256M LRU)<br/>• 模型流式上传器 (8 MiB 有界缓冲)"]
     ColabImg["Google Colab · 生图实例<br/>ComfyUI Workers (:8188 / :8189)<br/>MOSS / SDXL / MiniMax H3 / SeedVR2 / RIFE"]
     ColabLlm["Google Colab · 大模型实例<br/>NInfer / llama-server (:18080)<br/>WS Keep-Alive 池 / SSE Heartbeat / 可选 FRP"]
     Drive["Google Drive (独立存储账号)<br/>DrawingStudio/<br/>├── models/ (14 类标准目录含 llm/)<br/>├── workflows/<br/>└── outputs/projects/<项目名>/"]
 
-    Client <-->|"HTTPS / SSE / /v1/* / /comfy/*"| CP
+    Client <-->|"HTTPS / SSE / /mcp / /v1/* / /comfy/*"| CP
     CP <-->|"Colab Tunnel + Authenticated Jupyter WS"| ColabImg
     CP <-->|"Colab Tunnel + Keep-Alive WS / 分片 Payload"| ColabLlm
     ColabImg <-->|"OAuth Range 并发断点续传 / 原片归档"| Drive
@@ -239,10 +239,10 @@ flowchart LR
 
 ### MCP 接入
 
-标准 Docker 镜像和安装了 `requirements.txt` 的 Python 3.11+ 服务在 `/mcp` 提供 Streamable HTTP。MCP、原生 API 和 OpenAI 兼容 API 共用 `ds-` 密钥，撤销后下一次请求即失效。Android 内置后端和 Termux 的精简依赖不包含 MCP 服务端。
+标准 Docker 镜像和安装了 `requirements.txt` 的 Python 3.11+ 服务在 `/mcp`（同时兼容 `/api/mcp`）提供无状态 Streamable HTTP。MCP、原生 API 和 OpenAI 兼容 API 共用 `ds-` 密钥，撤销后下一次请求即失效。Android 内置后端和 Termux 的精简依赖不包含 MCP 服务端。
 
 1. 打开 **设置 → API 密钥与 MCP**，创建密钥或粘贴已有密钥。已保存的密钥只显示前缀，页面关闭后无法再取回原文。
-2. 选择客户端，点击 **测试连接**。测试只做握手和工具发现，不申请 GPU。正式地址由当前站点生成，反向代理需要转发 `/mcp` 并保留原始主机名与协议。
+2. 选择客户端（通用 JSON `mcpServers`、Claude Code `.mcp.json`、VS Code `.vscode/mcp.json` 或 Codex `~/.codex/config.toml`），点击 **测试连接**。测试只做握手和工具发现，不申请 GPU。正式地址由当前站点生成，反向代理需要转发 `/mcp` 并保留原始主机名与协议。
 3. 复制配置。通用 JSON、Claude Code 和 VS Code 的带密钥配置需要妥善保管，避免提交到仓库。Codex 配置从环境变量 `DRAWING_API_KEY` 读取同一把密钥。
 
 只在同机使用时可以采用下面的本地地址。跨网络接入请使用 HTTPS 或受保护的本地隧道。密钥只通过 `Authorization: Bearer` 请求头传入。
@@ -254,6 +254,18 @@ bearer_token_env_var = "DRAWING_API_KEY"
 ```
 
 可以用「查看绘图服务状态并列出工作流」试连。使用 `create_comic` 只保存草稿，`edit_comic_panel` 可绑定图库原图或修改对白，页和格从 1 开始编号。确认后调用 `start_comic`，缺图的格子会提交 GPU 任务。下载 LoRA、提交绘图和制作漫画前请核对存储和算力用量。
+
+<details>
+<summary>🧰 查看内置 19 个 MCP 工具清单（按权限注解分组）</summary>
+
+| 分组 / 注解 | 工具名称 | 说明 |
+| :--- | :--- | :--- |
+| **只读状态与资产 (`READ`)** | `studio_status` / `list_models` / `list_workflows` / `list_downloads` / `list_tasks` / `get_task` / `list_gallery` / `storyboard` / `list_comics` / `get_comic` | 0 CU 查询 GPU 与队列状态、已装底模与 LoRA、工作流列表、模型下载进度、任务详情、图库检索、本地规则拆镜及多页漫画草稿/页分格详情（页码从 `1` 开始） |
+| **外部模型检索 (`LOOKUP`)** | `search_civitai` / `resolve_civitai` | 在线搜索 Civitai LoRA 或解析任意链接 / AIR URN / 模型 ID 获取版本元数据，不触发文件下载 |
+| **下载与生产提交 (`WRITE`)** | `pull_civitai_lora` / `submit_task` / `create_comic` / `start_comic` | 拉取指定 Civitai 版本至 Google Drive、提交异步生图任务（支持 `loras: ["name:weight"]`）、保存多页漫画草稿（不直接启动 GPU）、启动或续做多页漫画（携带最新 `revision`） |
+| **修改与中断 (`EDIT`)** | `cancel_task` / `edit_comic_panel` / `pause_comic` | 取消排队或运行中任务、按 `1` 起始页码/格号替换分格图库素材或修改对白（乐观锁 `revision` 校验）、在当前步骤结束后安全暂停多页漫画制作 |
+
+</details>
 
 ### 1. OpenAI SDK 调用 LLM Studio（支持 `/v1/chat/completions` 与 `/v1/responses`）
 
@@ -305,7 +317,7 @@ result = client.images.generate(
 )
 ```
 
-> 设置页内置**交互式 API 调用示例生成器**（支持一键切换 `cURL` / `Python` 并自动填入当前创建的 `ds-...` 密钥，涵盖 Civitai 拉取、`/v1/images/*`、`/v1/models`、`/api/loras` 与 `/api/tasks`）。
+> **设置 → API 密钥与 MCP** 内置**交互式 API 调用示例生成器**（支持一键切换 `cURL` / `Python` 并自动填入当前创建或粘贴的 `ds-...` 密钥，涵盖 Civitai 拉取、OpenAI `/v1/images/generations` 与原生 `/api/tasks` LoRA 生图）。
 
 ### 3. Civitai 一键拉取、异步队列 & 纯标准库 CLI 工具
 
@@ -349,8 +361,8 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 
 前后端采用高内聚领域模块化拆分，并提供**双轨零侵入扩展机制**（升级主仓库不冲突、在线热重载即时生效）：
 
-- **后端领域包**：`backend/routers/`（10 大领域路由模块，含 `/api/manga*` 漫画与同人志书架路由）、`backend/manga.py`（画廊/漫画分离索引、未成册漫画智能发现与安全 `.cbz` 导入导出）、`backend/workflow_engine/`（`ui_schema` 推导与校验、动态加载器注册表、`WorkflowMutator`、分区注意力与 H3/SeedVR2 编译）、`backend/studio_engine/`（蓝图与拼版版式注册表、拆镜引擎、网点气泡嵌字、`.cbz` 导出）、`backend/extensions.py`（扩展与插件沙箱中心）。
-- **前端领域包**：`web/src/domain/`（数据驱动工作流分类注册表与模型同步状态）、`web/src/components/{MangaBookshelf,MangaReader}.jsx` + `web/src/mangaUtils.js`（独立漫画/同人志书架与沉浸式阅读器）、`web/src/components/{draw,pickers,studio}/`（绘图台动态扩展表单、选择器套件、四车间创作工坊）、`web/src/demo/`（可插拔权重路由表离线 Demo）。
+- **后端领域包**：`backend/routers/`（11 大领域路由模块，含 `/api/manga*` 漫画书架与 `/api/studio/comics*` 全自动多页漫画路由）、`backend/mcp_gateway.py` + `backend/mcp_tools.py`（无状态 Streamable HTTP MCP 网关与 19 个类型化工具）、`backend/manga.py`（画廊/漫画分离索引、按话连续页码校验与安全 `.cbz` 导入导出）、`backend/workflow_engine/`（`ui_schema` 推导与校验、动态加载器注册表、`WorkflowMutator`、分区注意力与 H3/SeedVR2 编译）、`backend/studio_engine/`（蓝图与拼版版式注册表、拆镜引擎、全自动多页规划与持久化编排 `comic_plan`/`comic_runs`、网点气泡嵌字、`.cbz` 导出）、`backend/extensions.py`（扩展与插件沙箱中心）。
+- **前端领域包**：`web/src/domain/`（数据驱动工作流分类注册表与模型同步状态）、`web/src/components/{MangaBookshelf,MangaReader}.jsx` + `web/src/mangaUtils.js`（独立漫画/同人志书架与沉浸式阅读器）、`web/src/components/AgentAccess.jsx` + `web/src/clipboard.js`（统一 API 密钥与 MCP 接入面板及纯 HTTP 剪贴板兼容）、`web/src/components/{draw,pickers,studio}/`（绘图台动态扩展表单、选择器套件、全自动多页 `ComicWorkshop` 与四车间创作工坊）、`web/src/demo/`（可插拔权重路由表离线 Demo）。
 - **零代码 JSON 扩展 (`data/extensions/*.json`)**：免改代码注册公开模型目录、一键资源包、第三方 ComfyUI 加载器节点映射、创作工坊蓝图与漫画分格模板，调用 `POST /api/extensions/reload` 即刻热重载。
 - **Python 插件沙箱 (`data/plugins/*.py`)**：通过 `register(ctx)` 挂载自定义鉴权 API（`/api/ext/<plugin_id>/*`）、节点图改写器（`WorkflowMutator`）与生命周期钩子，单插件异常自动隔离回滚。
 - 完整开发手册与可直接运行的示例见 👉 **[docs/EXTENSIBILITY.md · 模块化架构与插件扩展开发指南](./docs/EXTENSIBILITY.md)**。
@@ -397,7 +409,7 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 <summary>⚙️ 传输内存管控、安全控制与开发测试命令</summary>
 
 - **有界流式下载缓冲**：服务端 `server` 模式通过双阶段环形流队列 + **默认 `8 MiB`（`DEFAULT_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024`，可通过 `DRAWING_DOWNLOAD_CHUNK_MB` 调整）** 分块传输至 Drive，极低内存与堆碎片占用；URL 校验兼容 Proxy / TUN Fake-IP（`198.18.0.0/15`）同时阻断私网回环与重绑定攻击。
-- **鉴权与会话持久化**：除 `/api/health`、`/api/auth/status`、`/api/auth/login` 与 OAuth 回调外，全站 `/api/*`、`/v1/*`、`/comfy/*` 受异步 `scrypt` 认证与持久化 SQLite Session / 可吊销 `ds-...` Key 保护，失败限流触发 HTTP `429 Retry-After`。
+- **鉴权与会话持久化**：除 `/api/health`、`/api/auth/status`、`/api/auth/login` 与 OAuth 回调外，全站 `/api/*`、`/v1/*`、`/comfy/*` 受异步 `scrypt` 认证与持久化 SQLite Session / 可吊销 `ds-...` Key 保护（`/mcp` 与 `/api/mcp` 仅接受 `Bearer ds-...` 密钥并校验同源 `Host`/`Origin` 防跨站调用），登录失败限流触发 HTTP `429 Retry-After`。
 - **大请求与流式稳态保护**：LLM 代理超过 4 KB 自动启用 `zlib` 压缩、超过 1.5 MB 自动通过分片写入远端临时文件突破 Jupyter WS 帧限制；长上下文 Prefill 期间每 15s 自动输出 `: keep-alive` SSE 心跳。
 - **完整交接文档**：数据库索引、全量接口路由与备份恢复参见 [HANDOVER.md](./HANDOVER.md)。
 

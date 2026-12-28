@@ -4,7 +4,7 @@
 
 # Drawing Studio
 
-**ComfyUI Image & Video Studio · 4-Stage Comic / Doujinshi / Short Drama Creative Studio · Dedicated Manga Bookshelf & Immersive Reader · Civitai LoRA Direct-to-Drive Hub · Private LLM Hosting (Qwen4 NInfer / Essay Humanizer v2.0) · 1-Click OAuth · Zero-Code Plugin Extensibility**
+**ComfyUI Image & Video Studio · Comic / Doujinshi / Short Drama Creative Studio (Full-Auto Multi-Page + 4-Stage Pipeline) · Dedicated Manga Bookshelf & Immersive Reader · Civitai LoRA Direct-to-Drive Hub · Private LLM Hosting (Qwen4 NInfer / Essay Humanizer v2.0) · Streamable HTTP MCP Gateway · 1-Click OAuth · Zero-Code Plugin Extensibility**
 
 [简体中文](./README.md) · **English**
 
@@ -14,7 +14,7 @@
 [![Workflows](https://img.shields.io/badge/Workflows-45_Built--in_(37_JSON_%2B_8_Native)-0ea5e9.svg?style=flat-square)](#advanced-reference)
 [![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#quick-start)
 
-[Architecture & Philosophy](#design-philosophy) · [6 Workbenches](#6-workbenches) · [Creative Studio](#creative-studio-comic--doujinshi--ai-short-drama) · [UI Gallery](#ui-gallery) · [Quick Start](#quick-start) · [API & CLI](#api--cli-examples) · [Extensibility](#modular-architecture--plugin-extensibility)
+[Architecture & Philosophy](#design-philosophy) · [6 Workbenches](#6-workbenches) · [Creative Studio](#creative-studio-comic--doujinshi--ai-short-drama) · [UI Gallery](#ui-gallery) · [Quick Start](#quick-start) · [MCP & API](#api--cli-examples) · [Extensibility](#modular-architecture--plugin-extensibility)
 
 <br />
 
@@ -22,7 +22,7 @@
   <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio Draw Workbench (Dark Desktop)" width="100%" />
 </a>
 
-> **[Try the Live Interactive Frontend Demo (GitHub Pages)](https://sakurajimmai.github.io/drawing-studio/)** (or `npm run build:demo` locally) — 100% browser-simulated, **zero compute cost**. Explore all **6 workbenches**, **45 built-in workflows**, the **4-Stage Creative Studio**, **separated Gallery & Manga/Doujinshi Bookshelf with Immersive Reader**, **Civitai Direct-to-Drive Hub**, **1-Click OAuth Wizard**, and **LLM Studio**.
+> **[Try the Live Interactive Frontend Demo (GitHub Pages)](https://sakurajimmai.github.io/drawing-studio/)** (or `npm run build:demo` locally) — 100% browser-simulated, **zero compute cost**. Explore all **6 workbenches**, **45 built-in workflows**, **Automatic Multi-Page Comics (`Last Train`) & the 4-Stage Creative Studio**, **separated Gallery & Manga/Doujinshi Bookshelf with Immersive Reader**, **Civitai Direct-to-Drive Hub**, **1-Click OAuth Wizard**, **API Keys & MCP Panel**, and **LLM Studio**.
 
 </div>
 
@@ -37,7 +37,7 @@
 | **Decoupled Compute, Storage & Control** | Lightweight FastAPI + SQLite WAL + React/Vite control plane stays usable even when GPUs are off — manage galleries, pull Civitai LoRAs, or storyboard & typeset comics at **0 CU** cost. Colab and Drive support **separate Google accounts via 1-click link login**. |
 | **Full Native ComfyUI + Dual Inference Engines** | Structured forms and dynamic `ui_schema` parameter panels abstract controls (supporting both ComfyUI API Format and LiteGraph JSON), with protected `/comfy/` access anytime. Integrated **LLM Studio** runs `NInfer` and `llama.cpp` on isolated Colab instances. |
 | **End-to-End Comic & Drama Pipeline** | Character turnaround bible → 0-CU local / LLM storyboard breakdown → Regional attention anti-bleed & MOSS spatial multi-panel generation → Halftone screentone + speech-bubble typesetting published to the separated Manga Bookshelf / `.cbz` or MiniMax H3 vertical drama splicing → Google Drive archival. |
-| **Modular & Zero-Invasion Extensibility** | Single `studio.sqlite3` database shared across Web UI and OpenAI-compatible `/v1/*` APIs; domain-decoupled packages with hot-reloadable `data/extensions/*.json` manifests and `data/plugins/*.py` sandboxed plugins. |
+| **Modular & Zero-Invasion Extensibility** | Single `studio.sqlite3` database shared across the Web UI, Streamable HTTP `/mcp` (19 typed tools), and OpenAI-compatible `/v1/*` APIs using the same `ds-` Bearer keys; domain-decoupled packages with hot-reloadable `data/extensions/*.json` manifests and `data/plugins/*.py` sandboxed plugins. |
 
 ---
 
@@ -45,14 +45,14 @@
 
 | Workbench | Highlights |
 | :--- | :--- |
-| **🎨 Draw & Creative Studio** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious, MiniMax H3 dual-route video (`keyframes` & `continue`), SeedVR2 refinement; integrated **4-Stage Creative Studio**, MOSS visual coordinate composer, Markdown batch parser, mask painting, 1-tap LoRA trigger-word pills, and dynamic `ui_schema` custom parameter forms. |
+| **🎨 Draw & Creative Studio** | SDXL / MOSS Base & SFT / Krea2 / Anima / Illustrious, MiniMax H3 dual-route video (`keyframes` & `continue`), SeedVR2 refinement; integrated **Full-Auto Multi-Page Comic Workshop** & **4-Stage Creative Studio**, recent outputs quick strip, MOSS visual coordinate composer, Markdown batch parser, mask painting, 1-tap LoRA trigger-word pills, and dynamic `ui_schema` custom parameter forms. |
 | **⏳ Tasks** | Immutable graph snapshots at submission, server-paginated history, `.part` resumable sync progress on failed/canceled transfers, per-stage timing breakdown, collapsible global floating progress pill, and live SSE updates. |
 | **📦 Models & Civitai Hub** | Scans 14 Drive model categories; built-in **Civitai LoRA search, arbitrary URL / Version ID / AIR (`urn:air:...`) resolver & 1-click pull to Google Drive** (`0600` token persistence), plus HuggingFace / `hf-mirror` / URL `8 MiB` bounded zero-disk streaming. |
-| **🖼️ Gallery & Manga Bookshelf** | **Artwork, video and manga views**. **Artwork Gallery** (3-tier progressive pipeline: `512×768` thumbnails → `1600px` WebP previews in 512 MB LRU → lossless originals in 256 MB LRU + HTTP `206` video streaming, automatically isolating manga pages/strips by default, with Drive project folders, parameter reuse, frame extraction, video concat & 1-click batch-to-manga packaging) and **Manga & Doujinshi Bookshelf** (auto-materializing completed paged chapters in exact `P01→Pn` order up to `300` pages/volume, full-screen immersive **Manga Reader** with Japanese RTL / LTR / desktop double-page spreads & cover/wide-CG offset / seamless Webtoon scroll, true layout-box zoom, reading progress persistence, series chapter navigation, uncollected discovery, and `ComicInfo.xml` `.cbz` import & export). |
+| **🖼️ Gallery & Manga Bookshelf** | **Artwork, video and manga views**. **Artwork Gallery** (3-tier progressive pipeline: `512×768` thumbnails → `1600px` WebP previews in 512 MB LRU → lossless originals in 256 MB LRU + HTTP `206` video streaming, automatically isolating manga pages/strips by default, with Drive project folders, parameter reuse, pre-delete manga impact checks, frame extraction, video concat & 1-click batch-to-manga packaging) and **Manga & Doujinshi Bookshelf** (auto-materializing completed chapters grouped by project & chapter in contiguous `P01→Pn` order up to `300` pages/volume, full-screen immersive **Manga Reader** with Japanese RTL / LTR / desktop double-page spreads & cover/wide-CG offset / seamless Webtoon scroll, true layout-box zoom, cached page load preservation & bounded fallbacks, cross-device reading progress & bookmark sync, series chapter navigation, uncollected discovery, and roundtrip `ComicInfo.xml` `.cbz` import & export). |
 | **🖥️ Machine & Quota** | Hot-swappable multi-account Colab OAuth slots, anti-downgrade GPU queue hunting, `High-RAM` toggle, dual ComfyUI ports (`8188/8189`), and split image/LLM CU consumption tracking. |
 | **🧠 LLM Studio** | Dual-engine runner for `NInfer` (`Qwen4-35B-A3B` L4 256K / G4 512K) & `llama.cpp` (`Essay Humanizer v2.0` 4B/9B / `Qwen3.8` GGUF), exposing OpenAI Chat / Completions / Embeddings / Responses APIs with Keep-Alive WS pooling, SSE heartbeats, and optional `frpc`. |
 
-> **📱 Desktop & Mobile Responsive UX**: Mobile devices get a fixed safe-area bottom navigation bar (with live active-task badge and LLM ready indicator), Bottom-Sheet modal drawers, touch-friendly controls, and an interactive cURL / Python API snippet generator in Settings.
+> **📱 Desktop & Mobile Responsive UX**: Mobile devices get a fixed safe-area bottom navigation bar (with live active-task badge and LLM ready indicator), Bottom-Sheet modal drawers, touch-friendly controls, and a unified **Settings → API keys and MCP** center (4 MCP client config formats, 0-CU live connection probe, interactive cURL / Python snippets, and plain-HTTP clipboard compatibility).
 
 ---
 
@@ -60,7 +60,7 @@
 
 **[Automatic multi-page comics](docs/automatic-comics.md)** are available in both the Comic and Doujinshi workshops. Pick a cast, style and reading direction, then preview the storyboard or start production. The server queues missing panels, typesets pages and publishes each finished chapter to the bookshelf. You can pause and resume, replace individual panels with gallery images, redraw one frame, and download a CBZ. Editing dialogue alone reuses the existing artwork.
 
-Open **Creative Studio** from the Draw header for a guided 4-stage production pipeline (storyboarding, screentone typesetting, and `.cbz` packaging run locally at **0 CU** even while GPUs are off):
+Launch **Comic · Webtoon**, **Doujinshi Booklet**, or **AI Short Drama** from the **Creative Studio** card at the top of the Draw workbench (opening in **Manual Panels** mode by default) for a guided 4-stage production pipeline (storyboarding, screentone typesetting, and `.cbz` packaging run locally at **0 CU** even while GPUs are off):
 
 | Stage | Capabilities & Dedicated Workflows |
 | :--- | :--- |
@@ -73,10 +73,10 @@ Open **Creative Studio** from the Draw header for a guided 4-stage production pi
 
 ## Resuming projects and reading
 
-- **Project Center** autosaves drafts by project and chapter in this browser. The character library is local too. Use **Versions** to save a snapshot on the studio server. Restoring creates a separate draft. Snapshots reference existing assets by ID, so back up the originals before removing them. Demo snapshots stay in the browser.
-- **Production** supports resuming interrupted shot batches, moving panels and speech bubbles, and adjusting layer order, cropping and font size. The video timeline supports per-clip start, end, original audio volume and subtitles. Burning in captions requires FFmpeg with `drawtext` and fonts for the target language.
-- **Automatic publishing** groups images by project and chapter. At least two images and 75% of the group must have explicit page numbers starting at 1. Gaps, duplicates and volumes over 300 pages require review. Metadata edits preserve sync. Changing the page order switches to manual editing.
-- **Reading** supports series, history, bookmarks and unread updates. Devices connected to the same studio share progress, scroll offsets and bookmarks. Deleting a published image requires confirmation of the affected pages. Both the studio and the bookshelf support CBZ volumes of up to 300 pages. Reimporting studio archives preserves the chapter label, type and reading direction.
+- **Project Center** autosaves drafts by project and chapter in this browser, while the **Character Bible** is persisted on the studio server (`/api/studio/characters`) across devices — automatically migrating legacy browser entries on first open and caching locally for offline or demo use. Use **Versions** (`/api/studio/versions`) to save a server snapshot; restoring creates an independent draft copy. Snapshots reference existing assets by ID, so back up originals before deleting them. Demo snapshots stay in the browser.
+- **Production** supports live per-shot generation progress, resuming interrupted shot batches, picking assets via visual thumbnails, dragging or swapping panels and speech bubbles, and adjusting layer order, cropping and font size. The video timeline supports per-clip start, end, original audio volume, subtitles, and **1-click `.srt` subtitle export**; burning in captions requires FFmpeg with `drawtext` and fonts for the target language.
+- **Automatic publishing** groups images by project and chapter. At least two images and 75% of the group must have explicit contiguous page numbers starting at 1. Gaps, duplicates, and volumes over 300 pages require review, and exporting incomplete editions triggers a warning guard. Metadata edits preserve sync; changing page order switches to manual editing.
+- **Reading** supports series collections, history, bookmarks, and unread updates. Devices connected to the same studio share reading progress, Webtoon scroll offsets, and bookmarks (up to 30 per volume). Deleting a published image previews affected volumes and page slots first. Both the studio and the bookshelf support CBZ volumes of up to 300 pages, and reimporting studio archives preserves chapter labels, edition type, and Webtoon/RTL/LTR reading direction.
 
 ## UI Gallery
 
@@ -154,7 +154,7 @@ Open **Creative Studio** from the Draw header for a guided 4-stage production pi
 | Platform | Recommended Method | Notes |
 | :--- | :--- | :--- |
 | **Android APK** | Release APK or Docker build ([android/README.md](./android/README.md)) | Self-contained Python 3.12 + FastAPI + React + 45 built-in workflows, zero Termux setup needed |
-| **Windows 10/11** | Double-click [ops/start-windows.bat](./ops/start-windows.bat) | Auto-creates `.venv`, installs deps, merges `NO_PROXY`, manages foreground `uvicorn` & opens browser |
+| **Windows 10/11** | Double-click [ops/start-windows.bat](./ops/start-windows.bat) | Auto-creates `.venv`, installs deps, merges `NO_PROXY`, manages foreground `uvicorn` (`127.0.0.1:7860` by default) & opens browser |
 | **macOS** | Double-click [ops/start-macos.command](./ops/start-macos.command) | Auto-detects Python 3.10+, sets up `.venv`, launches local UI |
 | **Linux / Docker VPS** | `docker compose up -d --build` | Single container (bundles `ffmpeg` & `fonts-wqy-microhei`) on `127.0.0.1:8790` with `data/` and `config/` mounts |
 | **Android Termux** | One-liner [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | Supports `--lan` sharing & Termux:Widget shortcuts; see [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
@@ -196,7 +196,7 @@ curl -fsSL https://raw.githubusercontent.com/SakurajimMai/drawing-studio/main/op
 Open **Settings → Account Authorization** in the web UI:
 - **Upload `client_secret.json` once globally**: Shared automatically across Google Drive and all multi-account Google Colab slots;
 - **1-Click link login**: Ephemeral `127.0.0.1` loopback callback listener + live flow polling complete authorization in 1–2 seconds after clicking "Allow" (zero Redirect URI configuration or manual code copy-pasting on local hosts);
-- **Remote VPS & 7-Day Expiry Bypass**: Includes 1-tap clipboard callback binding and callback-free **Device Flow** for headless IP servers, plus **`drive.file` non-sensitive scope mode** (publish your GCP app to Production without Google review to permanently avoid 7-day Testing refresh-token expiry).
+- **Remote VPS Smart Guide & 7-Day Expiry Bypass**: Automatically detects headless IP / cloud deployments to surface a dual-path Remote Smart Guide (callback-free **Device Flow** for Drive `drive.file` or 2-step callback URL paste binding with plain-HTTP clipboard support), plus **`drive.file` non-sensitive scope mode** (publish your GCP app to Production without Google review to permanently avoid 7-day Testing refresh-token expiry).
 - Full step-by-step walkthrough: **[docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)**.
 
 ---
@@ -219,13 +219,13 @@ Open **Settings → Account Authorization** in the web UI:
 
 ```mermaid
 flowchart LR
-    Client["Browser PWA / Mobile<br/>External Coding Agents · OpenAI SDK"]
-    CP["Drawing Studio Control Plane (FastAPI + SQLite WAL)<br/>• Auth (Async scrypt + Persistent Sessions + ds- Keys)<br/>• Task Queue & Dual-Port / Dual-Engine Scheduler<br/>• 3-Tier Gallery (512M/256M LRU)<br/>• Bounded 8 MiB Streaming Downloader"]
+    Client["Browser PWA / Mobile<br/>MCP Clients · Coding Agents · OpenAI SDK"]
+    CP["Drawing Studio Control Plane (FastAPI + SQLite WAL)<br/>• Auth (Async scrypt + Persistent Sessions + ds- Keys)<br/>• Streamable HTTP MCP (/mcp · 19 Typed Tools)<br/>• Task Queue & Dual-Port / Dual-Engine Scheduler<br/>• 3-Tier Gallery & Manga Bookshelf (512M/256M LRU)<br/>• Bounded 8 MiB Streaming Downloader"]
     ColabImg["Google Colab · Image GPU<br/>ComfyUI Workers (:8188 / :8189)<br/>MOSS / SDXL / MiniMax H3 / SeedVR2 / RIFE"]
     ColabLlm["Google Colab · LLM GPU<br/>NInfer / llama-server (:18080)<br/>Keep-Alive WS Pool / SSE Heartbeat / Optional FRP"]
     Drive["Google Drive (Dedicated Storage Account)<br/>DrawingStudio/<br/>├── models/ (14 Folders incl. llm/)<br/>├── workflows/<br/>└── outputs/projects/<Project>/"]
 
-    Client <-->|"HTTPS / SSE / /v1/* / /comfy/*"| CP
+    Client <-->|"HTTPS / SSE / /mcp / /v1/* / /comfy/*"| CP
     CP <-->|"Colab Tunnel + Authenticated Jupyter WS"| ColabImg
     CP <-->|"Colab Tunnel + Keep-Alive WS / Chunked Payloads"| ColabLlm
     ColabImg <-->|"Concurrent HTTP Range Sync / Archival"| Drive
@@ -239,10 +239,10 @@ flowchart LR
 
 ### Connect an MCP client
 
-The standard Docker image and Python 3.11+ installations using `requirements.txt` serve Streamable HTTP at `/mcp`. MCP, REST and the OpenAI-compatible API share the same `ds-` key. Revocation takes effect on the next request. The embedded Android and Termux dependency sets omit the MCP server.
+The standard Docker image and Python 3.11+ installations using `requirements.txt` serve stateless Streamable HTTP at `/mcp` (with `/api/mcp` alias compatibility). MCP, REST, and the OpenAI-compatible API share the same `ds-` key. Revocation takes effect on the next request. The embedded Android and Termux dependency sets omit the MCP server.
 
 1. In **Settings → API keys and MCP**, create a key or paste an existing one. Saved keys display only their prefix. Store a newly issued key before closing the dialog.
-2. Select a client and test the connection. The test negotiates the protocol and lists tools without starting a GPU. The URL uses the current origin. Reverse proxies must forward `/mcp` and preserve the original host and scheme.
+2. Select a client (Generic JSON `mcpServers`, Claude Code `.mcp.json`, VS Code `.vscode/mcp.json`, or Codex `~/.codex/config.toml`) and click **Test connection**. The test negotiates the protocol and lists tools without starting a GPU. The URL uses the current origin. Reverse proxies must forward `/mcp` and preserve the original host and scheme.
 3. Copy the configuration. Keep JSON files containing keys out of version control. Codex reads the same key from the `DRAWING_API_KEY` environment variable.
 
 Use this example for a local server. Use HTTPS or a protected tunnel for a remote server. Send the key only in the `Authorization: Bearer` header.
@@ -254,6 +254,18 @@ bearer_token_env_var = "DRAWING_API_KEY"
 ```
 
 Try asking the client to check the drawing runtime and list workflows. `create_comic` saves a draft. Use `edit_comic_panel` to bind existing artwork or edit dialogue with one-based page and panel numbers. `start_comic` queues GPU tasks for any missing artwork. Check storage and compute costs before requesting downloads or production.
+
+<details>
+<summary>🧰 View All 19 Built-in MCP Tools (Grouped by Annotations)</summary>
+
+| Category / Annotation | Tool Names | Description |
+| :--- | :--- | :--- |
+| **Read-Only State & Assets (`READ`)** | `studio_status`, `list_models`, `list_workflows`, `list_downloads`, `list_tasks`, `get_task`, `list_gallery`, `storyboard`, `list_comics`, `get_comic` | 0-CU queries for GPU/queue state, installed checkpoints & LoRAs, workflows, download jobs, task progress, gallery search, local rule-based storyboarding, and multi-page comic jobs/pages (1-based page numbers) |
+| **External Catalog Lookup (`LOOKUP`)** | `search_civitai`, `resolve_civitai` | Search Civitai LoRAs or resolve links / AIR URNs / model IDs into version metadata without downloading files |
+| **Downloads & Production (`WRITE`)** | `pull_civitai_lora`, `submit_task`, `create_comic`, `start_comic` | Pull a Civitai LoRA version to Google Drive, enqueue generation tasks (`loras: ["name:weight"]`), save a multi-page comic draft (without starting a GPU), or start/resume comic production using the latest `revision` |
+| **Edits & Cancellation (`EDIT`)** | `cancel_task`, `edit_comic_panel`, `pause_comic` | Cancel queued/running tasks, bind gallery artwork or update dialogue on a 1-based page/panel (guarded by optimistic `revision`), or pause a running comic job cleanly after its current step |
+
+</details>
 
 ### 1. OpenAI SDK — LLM Studio (`/v1/chat/completions` & `/v1/responses`)
 
@@ -304,7 +316,7 @@ result = client.images.generate(
 )
 ```
 
-> Settings includes an **interactive cURL & Python API snippet generator** (pre-filled with your active `ds-...` key across Civitai pull, `/v1/images/*`, `/v1/models`, `/api/loras`, and `/api/tasks`).
+> **Settings → API keys and MCP** includes an **interactive cURL & Python API snippet generator** (pre-filled with your active or pasted `ds-...` key across Civitai pull, OpenAI `/v1/images/generations`, and native `/api/tasks` LoRA generation).
 
 ### 3. Civitai Direct Pull, Zero-Dependency CLI & Async Task Queue
 
@@ -348,8 +360,8 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 
 Drawing Studio is organized into domain-focused packages with a **dual-track, zero-core-invasion extension engine**:
 
-- **Backend Domain Packages**: `backend/routers/` (10 domain route modules incl. `/api/manga*`), `backend/manga.py` (gallery/manga separation, uncollected manga discovery & safe `.cbz` import/export), `backend/workflow_engine/` (`ui_schema` inference & coercion, dynamic loader registry, `WorkflowMutator`, regional attention & H3/SeedVR2 compilers), `backend/studio_engine/` (blueprint & page-template registries, storyboarder, screentone/bubble compositor, `.cbz` exporter), and `backend/extensions.py`.
-- **Frontend Domain Packages**: `web/src/domain/` (priority-weighted workflow category registry & sync state), `web/src/components/{MangaBookshelf,MangaReader}.jsx` + `web/src/mangaUtils.js` (dedicated Manga & Doujinshi Bookshelf and immersive reader), `web/src/components/{draw,pickers,studio}/` (dynamic custom parameter panel, pickers, 4-stage Creative Studio), and `web/src/demo/` (pluggable client router).
+- **Backend Domain Packages**: `backend/routers/` (11 domain route modules incl. `/api/manga*` & `/api/studio/comics*`), `backend/mcp_gateway.py` + `backend/mcp_tools.py` (stateless Streamable HTTP MCP gateway & 19 typed tools), `backend/manga.py` (gallery/manga separation, chapter-contiguous publishing & safe `.cbz` import/export), `backend/workflow_engine/` (`ui_schema` inference & coercion, dynamic loader registry, `WorkflowMutator`, regional attention & H3/SeedVR2 compilers), `backend/studio_engine/` (blueprint & page-template registries, storyboarder, `comic_plan`/`comic_runs` multi-page automation, screentone/bubble compositor, `.cbz` exporter), and `backend/extensions.py`.
+- **Frontend Domain Packages**: `web/src/domain/` (priority-weighted workflow category registry & sync state), `web/src/components/{MangaBookshelf,MangaReader}.jsx` + `web/src/mangaUtils.js` (dedicated Manga & Doujinshi Bookshelf and immersive reader), `web/src/components/AgentAccess.jsx` + `web/src/clipboard.js` (unified API keys & MCP access panel with plain-HTTP clipboard fallback), `web/src/components/{draw,pickers,studio}/` (dynamic custom parameter panel, pickers, full-auto `ComicWorkshop` & 4-stage Creative Studio), and `web/src/demo/` (pluggable client router).
 - **Zero-Code JSON Manifests (`data/extensions/*.json`)**: Register catalog models, download packs, third-party ComfyUI loader node mappings, Creative Studio blueprints, and comic page templates — hot-reloadable anytime via `POST /api/extensions/reload`.
 - **Sandboxed Python Plugins (`data/plugins/*.py`)**: Mount authenticated FastAPI sub-routers (`/api/ext/<plugin_id>/*`), `WorkflowMutator` graph hooks, and lifecycle listeners via `register(ctx)` with automatic fault isolation and rollback.
 - Full developer guide & runnable templates: **[docs/EXTENSIBILITY.md](./docs/EXTENSIBILITY.md)**.
@@ -396,7 +408,7 @@ Drawing Studio is organized into domain-focused packages with a **dual-track, ze
 <summary>⚙️ Streaming Buffers, Security & Development Tests</summary>
 
 - **Bounded Streaming Downloads (`8 MiB`)**: Server-side transfers stream via a bounded chunk queue (`DEFAULT_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024`, configurable via `DRAWING_DOWNLOAD_CHUNK_MB`), preventing heap fragmentation and memory growth on constrained hosts. URL validation supports TUN/Fake-IP proxies (`198.18.0.0/15`) while blocking SSRF to private loopback/RFC1918 targets.
-- **Persistent Sessions & Async Auth**: All `/api/*`, `/v1/*`, and `/comfy/*` endpoints (except `/api/health`, `/api/auth/status`, `/api/auth/login`, and OAuth callbacks) require SQLite-persisted session cookies (`scrypt` hashed off the event loop) or revocable `ds-...` keys, with `429 Retry-After` throttling on login brute-force attempts.
+- **Persistent Sessions & Async Auth**: All `/api/*`, `/v1/*`, and `/comfy/*` endpoints (except `/api/health`, `/api/auth/status`, `/api/auth/login`, and OAuth callbacks) require SQLite-persisted session cookies (`scrypt` hashed off the event loop) or revocable `ds-...` keys, while `/mcp` and `/api/mcp` require `Bearer ds-...` keys exclusively and verify same-origin `Host`/`Origin` headers; login brute-force attempts trigger `429 Retry-After` throttling.
 - **Transport Resilience**: LLM proxy payloads compress automatically via `zlib` (`>= 4 KiB`) and stage via chunked temp files above `1.5 MB` to stay well inside Jupyter/Tornado WS limits; SSE keep-alive heartbeats (`: keep-alive`) run every `15s` during long prefill pauses.
 - **Full Handover Reference**: See [HANDOVER.md](./HANDOVER.md) for route tables, SQLite schemas, and backup workflows.
 

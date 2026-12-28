@@ -11,24 +11,28 @@ Drawing Studio 前后端采用职责单一的分层包结构，所有历史公�
 ```mermaid
 flowchart TD
   subgraph Frontend["前端工作台 (web/src)"]
-    DrawPage["pages/Draw.jsx + components/draw/*\n(绘图台壳层 + WorkflowCustomParamsPanel)"]
-    PickersPkg["components/Pickers.jsx + components/pickers/*\n(Workflow / Model / LoRA / Upscale 选择器)"]
-    StudioPkg["components/CreativeStudioModal.jsx + components/studio/*\n(角色设定 / 剧本拆镜 / 批量出图 / 拼版成册与H3成片)"]
-    DomainPkg["domain/* + taskData.js\n(workflowRegistry 分类规则与 ui_schema 推导)"]
-    DemoPkg["demo/* + demoApi.js\n(router.js 路由表分发 + oauth / studio / core 离线模拟)"]
+    DrawPage["pages/Draw.jsx + components/draw/*<br/>(绘图台壳层 + DrawRecentStrip + WorkflowCustomParamsPanel)"]
+    PickersPkg["components/Pickers.jsx + components/pickers/*<br/>(Workflow / Model / LoRA / Upscale 选择器)"]
+    StudioPkg["components/CreativeStudioModal.jsx + components/studio/*<br/>(全自动多页 ComicWorkshop + 项目中心 + 四车间创作工坊)"]
+    GalleryPkg["pages/Gallery.jsx + components/MangaBookshelf & MangaReader<br/>(画廊/视频/漫画三视图分离书架与沉浸式阅读器)"]
+    AgentPkg["components/AgentAccess.jsx + agentAccess.js + clipboard.js<br/>(API 密钥与 MCP 接入面板 + HTTP 剪贴板兼容)"]
+    DomainPkg["domain/* + taskData.js<br/>(workflowRegistry 分类规则与 ui_schema 推导)"]
+    DemoPkg["demo/* + demoApi.js<br/>(router.js 路由表分发 + oauth / studio / comic / galleryTask / core 离线模拟)"]
   end
 
   subgraph Backend["FastAPI 控制面 (backend)"]
-    MainApp["main.py + routers/*\n(应用入口、鉴权中间件与 10 个领域路由模块)"]
-    ExtMgr["extensions.py (ExtensionManager)\n(JSON 声明式扩展清单 + Python 插件沙箱)"]
-    WfEngine["workflows.py + workflow_engine/*\n(ui_schema 引擎 / 加载器注册表 / Graph Mutator / 分区与H3适配)"]
-    StudioEngine["creative_studio.py + studio_engine/*\n(蓝图与拼版模板注册表 / 拆镜引擎 / 网点嵌字 / CBZ 导出)"]
-    CatalogMod["model_catalog.py + model_downloader.py\n(可扩展模型目录、资源包与 0 本地落盘 Drive 直传)"]
+    MainApp["main.py + routers/*<br/>(应用入口、鉴权中间件与 11 个领域路由模块)"]
+    McpGw["mcp_gateway.py + mcp_tools.py<br/>(无状态 Streamable HTTP MCP 网关 · 19 个工具)"]
+    ExtMgr["extensions.py (ExtensionManager)<br/>(JSON 声明式扩展清单 + Python 插件沙箱)"]
+    WfEngine["workflows.py + workflow_engine/*<br/>(ui_schema 引擎 / 加载器注册表 / Graph Mutator / 分区与H3适配)"]
+    StudioEngine["creative_studio.py + studio_engine/*<br/>(蓝图模板注册表 / 拆镜 / 全自动多页 comic_plan & comic_runs / 嵌字 / CBZ)"]
+    GalleryEngine["gallery.py + manga.py<br/>(三层分级图库 / 按话连续页码成册 / 成品保护与阅读同步)"]
+    CatalogMod["model_catalog.py + model_downloader.py<br/>(可扩展模型目录、资源包与 0 本地落盘 Drive 直传)"]
   end
 
   subgraph ExtDirs["零侵入扩展目录 (extensions & plugins)"]
-    JsonManifests["extensions/*.json & data/extensions/*.json\n(零代码声明式清单 · 支持在线热重载)"]
-    PyPlugins["plugins/*.py & data/plugins/*.py\n(Python 插件 register(ctx) · 异常隔离与自动回滚)"]
+    JsonManifests["extensions/*.json & data/extensions/*.json<br/>(零代码声明式清单 · 支持在线热重载)"]
+    PyPlugins["plugins/*.py & data/plugins/*.py<br/>(Python 插件 register(ctx) · 异常隔离与自动回滚)"]
   end
 
   JsonManifests --> ExtMgr
@@ -37,10 +41,14 @@ flowchart TD
   ExtMgr --> StudioEngine
   ExtMgr --> CatalogMod
   ExtMgr --> MainApp
+  McpGw --> MainApp
+  AgentPkg --> MainApp
   DrawPage --> DomainPkg
   PickersPkg --> DomainPkg
   DrawPage --> MainApp
   StudioPkg --> StudioEngine
+  StudioEngine --> GalleryEngine
+  GalleryPkg --> GalleryEngine
   DemoPkg -. "__DEMO_MODE__ 离线构建" .-> DrawPage
 ```
 
@@ -48,14 +56,18 @@ flowchart TD
 
 | 层级 | 模块路径 | 核心职责 |
 | :--- | :--- | :--- |
-| **后端入口与路由** | `backend/main.py`、`backend/routers/` | `main.py` 聚焦生命周期、鉴权与状态容器；领域路由拆分为 `auth_settings.py`、`oauth_routes.py`、`runtime_routes.py`、`llm_routes.py`、`models_routes.py`、`tasks_workflows_routes.py`、`gallery_routes.py`、`manga_routes.py`、`openai_compat.py`、`extensions_routes.py` |
+| **后端入口与路由** | `backend/main.py`、`backend/routers/` | `main.py` 聚焦生命周期、鉴权与状态容器；11 个领域路由拆分为 `auth_settings.py`、`extensions_routes.py`、`oauth_routes.py`、`runtime_routes.py`、`llm_routes.py`、`models_routes.py`、`tasks_workflows_routes.py`、`gallery_routes.py`、`manga_routes.py`、`comic_routes.py`、`openai_compat.py` |
+| **MCP 网关与工具集** | `backend/mcp_gateway.py`、`backend/mcp_tools.py` | 无状态 Streamable HTTP MCP 服务端（`/mcp`、`/api/mcp`，共用 `ds-...` API 密钥鉴权），通过 `httpx.ASGITransport` 进程内转发复用全部 REST 校验与插件钩子，暴露 19 个类型化工具 |
 | **插件与扩展中心** | `backend/extensions.py` | `ExtensionManager` 与 `ExtensionContext`：扫描 `extensions/*.json`、`data/extensions/*.json` 与 `plugins/*.py`、`data/plugins/*.py`，提供故障隔离、注册回滚与热重载 |
 | **工作流编译引擎** | `backend/workflows.py`、`backend/workflow_engine/` | `schema.py`（`ui_schema` 推导与参数注入）、`registry.py`（加载器节点映射与 `WorkflowMutator`）、`ui_converter.py`、`regional.py`、`h3_video.py`、`seedvr2.py`、`node_adapters.py`、`builtins.py` |
-| **创作工坊引擎** | `backend/creative_studio.py`、`backend/studio_engine/` | `blueprints.py`（动态流水线蓝图与拼版版式注册表）、`storyboard.py`（0-CU 本地结构化与 LLM 拆镜）、`compositor.py`（半色调网点滤镜与气泡嵌字）、`exporters.py`（`ComicInfo.xml` 标准 `.cbz` 与条漫长图） |
-| **前端领域与注册表** | `web/src/domain/`、`web/src/taskData.js` | `workflowRegistry.js`（数据驱动分类规则 `registerWorkflowCategoryRule` 与 `normalizeWorkflowUiSchema`）、`taskFormatters.js`、`modelSyncState.js` |
-| **绘图台与选择器** | `web/src/components/draw/`、`web/src/components/pickers/` | `WorkflowCustomParamsPanel.jsx`（动态扩展参数表单）、`H3VideoMatrixSection.jsx`、`RegionalComicSection.jsx`、`LoraMountPanel.jsx`、`MissingModelsNotice.jsx` 及独立 Picker 组件 |
-| **四车间创作工坊** | `web/src/components/studio/` | `useCreativeStudioState.js`、`studioActions.js`、`CharacterBiblePanel.jsx`、`StoryboardDirectorPanel.jsx`、`ShotProductionPanel.jsx`、`FinalizerPanel.jsx`、`DramaVideoFinalizer.jsx`、`OrderedAssetChecklist.jsx` |
-| **可插拔离线 Demo** | `web/src/demo/`、`web/src/demoApi.js` | `router.js`（支持 `:param` 占位符的权重路由表 `registerDemoRoute`）、`coreRoutes.js`、`galleryTaskRoutes.js`、`oauthRoutes.js`、`studioRoutes.js` |
+| **创作工坊引擎** | `backend/creative_studio.py`、`backend/studio_engine/` | `blueprints.py`（动态流水线蓝图与拼版版式注册表）、`storyboard.py`（0-CU 本地结构化与 LLM 拆镜）、`comic_plan.py`（全自动多页分话分页与镜头规划）、`comic_runs.py`（多页漫画持久化队列编排、乐观锁修订与自动上架）、`compositor.py`（半色调网点滤镜与气泡嵌字）、`exporters.py`（`ComicInfo.xml` 标准 `.cbz` 与条漫长图） |
+| **图库与漫画书架引擎** | `backend/gallery.py`、`backend/manga.py` | 三层分级图库与 Drive 项目目录同步、画廊与漫画页 `is_manga` 二级索引隔离、按项目+话号连续页码自动成册、删图影响预检与残本导出保护、跨设备阅读进度/书签同步及安全 `.cbz` 往返导入导出 |
+| **前端领域与注册表** | `web/src/domain/`、`web/src/taskData.js` | `workflowRegistry.js`（数据驱动分类规则 `registerWorkflowCategoryRule` 与 `normalizeWorkflowUiSchema`）、`workflowInspection.js`、`taskFormatters.js`、`modelSyncState.js` |
+| **绘图台与选择器** | `web/src/components/draw/`、`web/src/components/pickers/` | `DrawRecentStrip.jsx`（最近产出快捷条）、`WorkflowCustomParamsPanel.jsx`（动态扩展参数表单）、`H3VideoMatrixSection.jsx`、`RegionalComicSection.jsx`、`LoraMountPanel.jsx`、`MissingModelsNotice.jsx` 及独立 Picker 组件 |
+| **全自动多页与四车间工坊** | `web/src/components/studio/` | `ComicWorkshop.jsx` / `ComicPage.jsx` / `useComicJob.js`（全自动多页漫画工坊）、`ProjectCenter.jsx` / `projectDrafts.js`（分章节草稿、服务端角色库与版本快照）、`PageLayoutEditor.jsx`（可视化分格与气泡排版）、`AssetThumbPicker.jsx`（缩略图素材选择器）、`useCreativeStudioState.js`、`studioActions.js`、`CharacterBiblePanel.jsx`、`StoryboardDirectorPanel.jsx`、`ShotProductionPanel.jsx`、`FinalizerPanel.jsx`、`DramaVideoFinalizer.jsx`、`OrderedAssetChecklist.jsx` |
+| **图库与漫画书架阅读器** | `web/src/pages/Gallery.jsx`、`web/src/components/{MangaBookshelf,MangaReader}.jsx`、`web/src/mangaUtils.js` | 画廊（插画）、视频（短剧与片段）、漫画（章节与同人志）三视图分离工作台、系列合集书架与全屏沉浸式阅读器（RTL/LTR/双页跨页/条漫卷轴、缓存保活与有界回退） |
+| **API 密钥与 MCP 接入** | `web/src/components/AgentAccess.jsx`、`web/src/agentAccess.js`、`web/src/clipboard.js` | 统一 `ds-...` 密钥管理、4 类 MCP 客户端配置生成、0 CU 在线协议握手探测、交互式 `cURL`/`Python` 代码示例及纯 HTTP 非安全上下文剪贴板回退 |
+| **可插拔离线 Demo** | `web/src/demo/`、`web/src/demoApi.js` | `router.js`（支持 `:param` 占位符的权重路由表 `registerDemoRoute`）、`coreRoutes.js`、`galleryTaskRoutes.js`、`oauthRoutes.js`、`studioRoutes.js`、`comicRoutes.js` |
 
 ---
 

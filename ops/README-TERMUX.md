@@ -1,7 +1,8 @@
 # Drawing Studio · Android Termux 一键运行与使用指南（v1.1.2）
 
-> **想免 Termux 运行独立 App？** 可使用独立全栈 Android APK（下载 Release APK 或按 [android/README.md](../android/README.md) 一键签名编译），它自带完整 Python 3.12 + FastAPI 后端与 React 前端（支持离线启动界面、内置 37 个公开工作流 / 共 45 个内置工作流、Civitai LoRA 直拉 Drive、四阶段创作工坊与 LLM Studio），**无需安装 Termux**！  
-> 如果你想在 Termux 中使用原生 `ffmpeg`（视频提取首尾帧 / 多段视频拼接）或直接跑命令行脚本，请使用下方 Termux 方案。
+> **想免 Termux 运行独立 App？** 可使用独立全栈 Android APK（下载 Release APK 或按 [android/README.md](../android/README.md) 一键签名编译），它自带完整 Python 3.12 + FastAPI 后端与 React 前端（支持离线启动界面、内置 37 个公开工作流 / 共 45 个内置工作流、Civitai LoRA 直拉 Drive、全自动多页漫画与四阶段创作工坊、独立漫画书架阅读器及 LLM Studio），**无需安装 Termux**！
+>
+> 如果你想在 Termux 中使用原生 `ffmpeg`（视频提取首尾帧 / 多段视频与短剧字幕烧录拼接）或直接跑命令行脚本，请使用下方 Termux 方案。
 
 ---
 
@@ -25,7 +26,6 @@ curl -fsSL https://raw.githubusercontent.com/SakurajimMai/drawing-studio/main/op
 ```bash
 pkg update -y && pkg install -y unzip
 termux-setup-storage
-mkdir -p ~/drawing-studio
 unzip -o ~/storage/downloads/drawing-studio-1.1.2-android-termux.zip -d ~
 cd ~/drawing-studio-1.1.2
 bash run-termux.sh
@@ -63,3 +63,4 @@ bash run-termux.sh --port 9000      # 自定义端口
 1. 在系统设置中将 **Termux** 电池管理设为 **无限制 / 允许后台高耗电**（脚本已自动申请 `termux-wake-lock`）。
 2. **Android 12/13/14+ 幽灵进程杀手（Signal 9）**：在手机「开发者选项」中开启 **停用子进程限制（Disable child process restrictions）**。
 3. **升级保留数据**：所有数据位于 `data/`、凭据位于 `config/private/`。重新执行升级解压或 `termux-oneclick.sh` 时会自动保留原有数据库、图库与管理员密码。
+4. **API 与 MCP 说明**：Termux 极速版采用 `requirements-termux.txt`（固定纯 Python `pydantic==1.10.27` 绕过 Rust 编译），完整提供原生 `/api/*` 与 OpenAI 兼容 `/v1/*` 接口，但默认不包含 `/mcp` 服务端（`GET /api/settings` 中 `mcp_available: false`）。如需通过 Streamable HTTP `/mcp` 接入 Coding Agent，可连接标准 Docker 或桌面 Python 3.11+ 实例。

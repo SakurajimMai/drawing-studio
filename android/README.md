@@ -5,8 +5,9 @@
 ## 安装即用能力
 - **内置全栈模式（默认，免 Termux / 免服务器）**：安装 APK 打开即可自动启动前台服务 `StudioServerService` 运行完整 FastAPI 后端（`127.0.0.1:8790`，可选绑定 `0.0.0.0` 共享局域网），登录页提供 **一键填入本机初始密码** 快捷按钮。
 - **内置 37 个公开工作流（含 6 套漫剧/同人志工作流）**：首次启动自动将预置的 MOSS / Krea2 / Anima / Illustrious / 漫剧分区与网点 / MiniMax H3 / SeedVR2 工作流写入本地私有数据目录，并保留后续用户自定义修改。
+- **全自动多页漫画与独立漫画书架阅读器**：完整支持全自动多页漫画规划生产、服务端角色库与版本快照、独立「漫画 · 同人志」书架、`.cbz` 导入导出及阅读进度/书签保存。
 - **视频原生封面与抽帧**：通过 Android `MediaMetadataRetriever` 桥接生成视频缩略图与首尾帧提取（无需外置 ffmpeg 即可完成图库归档与视频预览）。
-- **远程模式兼容**：可在设置或登录页随时切换到「远程服务器模式」连接 Termux、NAS Docker 或 VPS。
+- **远程模式兼容与 MCP 边界**：内置 Chaquopy 精简后端采用纯 Python `pydantic==1.10.27`，完整支持 `/api/*` 与 OpenAI 兼容 `/v1/*`，默认不包含 `/mcp` 服务端；可在设置或登录页随时切换到「远程服务器模式」连接 Termux、NAS Docker 或 VPS（连接标准 Docker / Python 3.11+ 服务端时即可使用 Streamable HTTP `/mcp`）。
 - **原生下载与外置 OAuth**：支持通过 `MediaStore.Downloads` 将高清原图、视频及批量 ZIP 分片保存到系统 `下载/DrawingStudio/`；Google OAuth 自动跳转系统浏览器授权。
 
 ## 构建环境与编译命令（Docker 一键编译 Release APK）
