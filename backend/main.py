@@ -19,6 +19,7 @@ from .creative_studio import create_creative_studio_router as _create_creative_s
 from .database import Database
 from .extensions import ExtensionManager
 from .gallery import Gallery, normalize_project_name, record_project
+from .huggingface import create_huggingface_router as _create_huggingface_router
 from .mcp_gateway import MCP_PATHS, mcp_lifespan, mcp_endpoint
 from .routers import include_domain_routers
 from .routers.auth_settings import PRIVATE_FIELDS, WRITABLE_SETTINGS_FIELDS, events
@@ -61,6 +62,7 @@ auth = Auth(db)
 listeners: set[asyncio.Queue] = set()
 runtime = llm_runtime = cu_ledger = drive = comfy = workflows = tasks = gallery = oauth_flows = model_downloader = None
 civitai_http_client_factory = None
+hf_http_client_factory = None
 ext_manager: ExtensionManager | None = None
 background: set[asyncio.Task] = set()
 log = logging.getLogger(__name__)
@@ -371,7 +373,13 @@ async def runtime_error(request, exc):
 
 app.include_router(_create_civitai_router(
     get_db=lambda: db, get_drive=lambda: drive, get_settings=lambda: settings,
-    get_downloader=_get_model_downloader, client_factory_getter=lambda: civitai_http_client_factory,
+    get_downloader=_get_model_downloader, get_gallery=lambda: gallery,
+    client_factory_getter=lambda: civitai_http_client_factory,
+))
+app.include_router(_create_huggingface_router(
+    get_db=lambda: db, get_drive=lambda: drive, get_settings=lambda: settings,
+    get_downloader=_get_model_downloader, get_gallery=lambda: gallery,
+    client_factory_getter=lambda: hf_http_client_factory,
 ))
 app.include_router(_create_creative_studio_router(
     get_db=lambda: db, get_gallery=lambda: gallery, get_workflows=lambda: workflows,

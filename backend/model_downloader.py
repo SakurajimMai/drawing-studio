@@ -54,8 +54,17 @@ _LOCAL_HOST_SUFFIXES = ('.local', '.localhost', '.internal')
 KIND_ALIASES = {
     'checkpoint': 'checkpoints',
     'lora': 'loras',
+    'locon': 'loras',
+    'dora': 'loras',
+    'lycoris': 'loras',
+    'embedding': 'embeddings',
+    'textualinversion': 'embeddings',
+    'textual_inversion': 'embeddings',
     'unet': 'diffusion_models',
+    'diffusion_model': 'diffusion_models',
     'upscale': 'upscale_models',
+    'upscaler': 'upscale_models',
+    'text_encoder': 'text_encoders',
 }
 MAX_STORED_JOBS = 200
 MAX_REDIRECTS = 10

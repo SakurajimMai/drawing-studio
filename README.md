@@ -4,7 +4,7 @@
 
 # Drawing Studio
 
-**ComfyUI AI 绘图/视频 · 漫画/同人志/AI 短剧创作工坊（全自动多页 + 四阶段精修）· 独立漫画书架与沉浸式阅读器 · Civitai LoRA 在线搜索直拉 Drive · 私有大模型 LLM 托管（Qwen4 NInfer / Essay Humanizer v2.0）· Streamable HTTP MCP 接入 · 极简一键 OAuth 登录 · 零侵入插件热扩展**
+**ComfyUI AI 绘图/视频 · 漫画/同人志/AI 短剧创作工坊（全自动多页 + 四阶段精修）· 独立漫画书架与沉浸式阅读器 · Civitai 全类型直拉与一键发帖 · HuggingFace Hub 拉取与 Commit/LFS 发布 · 私有大模型 LLM 托管（Qwen4 NInfer / Essay Humanizer v2.0）· Streamable HTTP MCP 接入 · 极简一键 OAuth 登录 · 零侵入插件热扩展**
 
 **简体中文** · [English](./README_EN.md)
 
@@ -37,7 +37,7 @@
 | **算力、存储、控制面解耦** | 控制面仅需 FastAPI + SQLite WAL + React/Vite；Colab 关机状态下依然随时管图库、搜 Civitai 下模、0 CU 拆镜拼版；Colab 与 Drive 支持**独立账号极简一键链接登录**。 |
 | **100% 保留原生 ComfyUI + 双推理引擎** | 常驻表单与 `ui_schema` 动态参数面板映射高频控制（支持 API Format & LiteGraph JSON 导入），魔改连线一键直达 `/comfy/`；内建 **LLM Studio** 托管 `NInfer` 与 `llama.cpp`，双实例隔离。 |
 | **漫剧与短剧全链路闭环** | 角色设定表锁定 → 0 CU 本地 / LLM 剧本拆镜 → 分区注意力防串色 / MOSS 坐标多格生图 → 半色调网点 + 对白气泡拼版上架独立「漫画 · 同人志」书架沉浸阅读或导出 `.cbz` / MiniMax H3 竖屏短剧拼接成片 → 归档 Google Drive。 |
-| **高内聚模块化、零侵入热扩展** | 单库 `studio.sqlite3` 持久化，网页 UI、Streamable HTTP `/mcp`（19 个类型化工具）与 OpenAI 兼容 `/v1/*` 共用同一把 `ds-` 密钥、任务队列与模型库；前后端分层解耦，支持 `data/extensions/*.json` 声明式热重载扩展与 `data/plugins/*.py` 插件沙箱。 |
+| **高内聚模块化、零侵入热扩展** | 单库 `studio.sqlite3` 持久化，网页 UI、Streamable HTTP `/mcp`（29 个类型化工具）与 OpenAI 兼容 `/v1/*` 共用同一把 `ds-` 密钥、任务队列与模型库；前后端分层解耦，支持 `data/extensions/*.json` 声明式热重载扩展与 `data/plugins/*.py` 插件沙箱。 |
 
 ---
 
@@ -220,7 +220,7 @@ curl -fsSL https://raw.githubusercontent.com/SakurajimMai/drawing-studio/main/op
 ```mermaid
 flowchart LR
     Client["浏览器 PWA / 移动端<br/>MCP 客户端 · Coding Agent · OpenAI SDK"]
-    CP["Drawing Studio 控制面 (FastAPI + SQLite WAL)<br/>• Auth (scrypt + 持久化 Session + ds- API Key)<br/>• Streamable HTTP MCP (/mcp · 19 个工具)<br/>• 任务队列 & 双端口/双引擎隔离调度<br/>• 三层分级图库 & 漫画书架 (512M/256M LRU)<br/>• 模型流式上传器 (8 MiB 有界缓冲)"]
+    CP["Drawing Studio 控制面 (FastAPI + SQLite WAL)<br/>• Auth (scrypt + 持久化 Session + ds- API Key)<br/>• Streamable HTTP MCP (/mcp · 29 个工具)<br/>• 任务队列 & 双端口/双引擎隔离调度<br/>• 三层分级图库 & 漫画书架 (512M/256M LRU)<br/>• 模型流式上传器 (8 MiB 有界缓冲)"]
     ColabImg["Google Colab · 生图实例<br/>ComfyUI Workers (:8188 / :8189)<br/>MOSS / SDXL / MiniMax H3 / SeedVR2 / RIFE"]
     ColabLlm["Google Colab · 大模型实例<br/>NInfer / llama-server (:18080)<br/>WS Keep-Alive 池 / SSE Heartbeat / 可选 FRP"]
     Drive["Google Drive (独立存储账号)<br/>DrawingStudio/<br/>├── models/ (14 类标准目录含 llm/)<br/>├── workflows/<br/>└── outputs/projects/<项目名>/"]
@@ -256,13 +256,13 @@ bearer_token_env_var = "DRAWING_API_KEY"
 可以用「查看绘图服务状态并列出工作流」试连。使用 `create_comic` 只保存草稿，`edit_comic_panel` 可绑定图库原图或修改对白，页和格从 1 开始编号。确认后调用 `start_comic`，缺图的格子会提交 GPU 任务。下载 LoRA、提交绘图和制作漫画前请核对存储和算力用量。
 
 <details>
-<summary>🧰 查看内置 19 个 MCP 工具清单（按权限注解分组）</summary>
+<summary>🧰 查看内置 29 个 MCP 工具清单（按权限注解分组）</summary>
 
 | 分组 / 注解 | 工具名称 | 说明 |
 | :--- | :--- | :--- |
-| **只读状态与资产 (`READ`)** | `studio_status` / `list_models` / `list_workflows` / `list_downloads` / `list_tasks` / `get_task` / `list_gallery` / `storyboard` / `list_comics` / `get_comic` | 0 CU 查询 GPU 与队列状态、已装底模与 LoRA、工作流列表、模型下载进度、任务详情、图库检索、本地规则拆镜及多页漫画草稿/页分格详情（页码从 `1` 开始） |
-| **外部模型检索 (`LOOKUP`)** | `search_civitai` / `resolve_civitai` | 在线搜索 Civitai LoRA 或解析任意链接 / AIR URN / 模型 ID 获取版本元数据，不触发文件下载 |
-| **下载与生产提交 (`WRITE`)** | `pull_civitai_lora` / `submit_task` / `create_comic` / `start_comic` | 拉取指定 Civitai 版本至 Google Drive、提交异步生图任务（支持 `loras: ["name:weight"]`）、保存多页漫画草稿（不直接启动 GPU）、启动或续做多页漫画（携带最新 `revision`） |
+| **只读状态与资产 (`READ`)** | `studio_status` / `integrations_status` / `list_models` / `list_workflows` / `list_downloads` / `list_tasks` / `get_task` / `list_gallery` / `storyboard` / `list_comics` / `get_comic` | 0 CU 查询 GPU 与队列状态、Civitai / HuggingFace 脱敏配置与 HF 镜像端点状态、已装底模与 LoRA、工作流列表、模型下载进度、任务详情、图库检索、本地规则拆镜及多页漫画草稿/页分格详情（页码从 `1` 开始） |
+| **外部检索与查询 (`LOOKUP`)** | `search_civitai` / `resolve_civitai` / `get_civitai_post` / `search_huggingface` / `resolve_huggingface` | 在线搜索 Civitai 全类型模型（`LORA` / `LoCon` / `Checkpoint` / `VAE` / `Embedding` / `Upscaler` / `Controlnet`）、解析链接/AIR/ID、查询 Civitai 帖子详情，以及搜索 HuggingFace Hub 仓库与解析仓库内权重文件/尺寸/SHA-256/推荐 Drive 目录 |
+| **拉取、上传、发帖与生产 (`WRITE` / `PUBLISH`)** | `pull_civitai_lora` / `pull_civitai_model` / `upload_civitai_image` / `create_civitai_post` / `publish_civitai_post` / `pull_huggingface_model` / `upload_to_huggingface` / `submit_task` / `create_comic` / `start_comic` | 拉取任意类型 Civitai 或 HuggingFace 权重直传对应 Google Drive 目录；将受控图库图片（自动回源 Drive 并无损嵌入 A1111 + `Civitai resources` PNG 元数据）上传至 Civitai 创建草稿或直接发帖；将受控图库作品或漫画 `.cbz` 经 HF HTTP Commit + LFS 上传至 `model`/`dataset` 仓库；提交异步生图任务与多页漫画草稿/生产 |
 | **修改与中断 (`EDIT`)** | `cancel_task` / `edit_comic_panel` / `pause_comic` | 取消排队或运行中任务、按 `1` 起始页码/格号替换分格图库素材或修改对白（乐观锁 `revision` 校验）、在当前步骤结束后安全暂停多页漫画制作 |
 
 </details>
@@ -361,7 +361,7 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 
 前后端采用高内聚领域模块化拆分，并提供**双轨零侵入扩展机制**（升级主仓库不冲突、在线热重载即时生效）：
 
-- **后端领域包**：`backend/routers/`（11 大领域路由模块，含 `/api/manga*` 漫画书架与 `/api/studio/comics*` 全自动多页漫画路由）、`backend/mcp_gateway.py` + `backend/mcp_tools.py`（无状态 Streamable HTTP MCP 网关与 19 个类型化工具）、`backend/manga.py`（画廊/漫画分离索引、按话连续页码校验与安全 `.cbz` 导入导出）、`backend/workflow_engine/`（`ui_schema` 推导与校验、动态加载器注册表、`WorkflowMutator`、分区注意力与 H3/SeedVR2 编译）、`backend/studio_engine/`（蓝图与拼版版式注册表、拆镜引擎、全自动多页规划与持久化编排 `comic_plan`/`comic_runs`、网点气泡嵌字、`.cbz` 导出）、`backend/extensions.py`（扩展与插件沙箱中心）。
+- **后端领域包**：`backend/routers/`（11 大领域路由模块，含 `/api/manga*` 漫画书架与 `/api/studio/comics*` 全自动多页漫画路由）、`backend/mcp_gateway.py` + `backend/mcp_tools.py`（无状态 Streamable HTTP MCP 网关与 29 个类型化工具）、`backend/civitai.py` + `backend/civitai_publish.py`（Civitai 全类型检索拉取、A1111/`Civitai resources` PNG 元数据无损注入与官方 MCP 图片上传发帖）、`backend/huggingface.py`（纯 `httpx` HuggingFace Hub 检索/解析/拉取与 HTTP Commit + LFS 受控上传）、`backend/manga.py`（画廊/漫画分离索引、按话连续页码校验与安全 `.cbz` 导入导出）、`backend/workflow_engine/`（`ui_schema` 推导与校验、动态加载器注册表、`WorkflowMutator`、分区注意力与 H3/SeedVR2 编译）、`backend/studio_engine/`（蓝图与拼版版式注册表、拆镜引擎、全自动多页规划与持久化编排 `comic_plan`/`comic_runs`、网点气泡嵌字、`.cbz` 导出）、`backend/extensions.py`（扩展与插件沙箱中心）。
 - **前端领域包**：`web/src/domain/`（数据驱动工作流分类注册表与模型同步状态）、`web/src/components/{MangaBookshelf,MangaReader}.jsx` + `web/src/mangaUtils.js`（独立漫画/同人志书架与沉浸式阅读器）、`web/src/components/AgentAccess.jsx` + `web/src/clipboard.js`（统一 API 密钥与 MCP 接入面板及纯 HTTP 剪贴板兼容）、`web/src/components/{draw,pickers,studio}/`（绘图台动态扩展表单、选择器套件、全自动多页 `ComicWorkshop` 与四车间创作工坊）、`web/src/demo/`（可插拔权重路由表离线 Demo）。
 - **零代码 JSON 扩展 (`data/extensions/*.json`)**：免改代码注册公开模型目录、一键资源包、第三方 ComfyUI 加载器节点映射、创作工坊蓝图与漫画分格模板，调用 `POST /api/extensions/reload` 即刻热重载。
 - **Python 插件沙箱 (`data/plugins/*.py`)**：通过 `register(ctx)` 挂载自定义鉴权 API（`/api/ext/<plugin_id>/*`）、节点图改写器（`WorkflowMutator`）与生命周期钩子，单插件异常自动隔离回滚。

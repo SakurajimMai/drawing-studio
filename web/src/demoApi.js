@@ -63,6 +63,14 @@ function registerCivitaiDemoRoutes(router) {
   router.register('GET', '/api/civitai/search', forwardCivitai);
   router.register('POST', '/api/civitai/resolve', forwardCivitai);
   router.register('POST', '/api/civitai/pull', forwardCivitai);
+  router.register('POST', '/api/civitai/upload', forwardCivitai);
+  router.register('POST', '/api/civitai/posts', forwardCivitai);
+  router.register('POST', '/api/civitai/posts/:id/publish', forwardCivitai);
+  router.register('GET', '/api/civitai/posts/:id', forwardCivitai);
+  router.register('GET', '/api/huggingface/search', forwardCivitai);
+  router.register('POST', '/api/huggingface/resolve', forwardCivitai);
+  router.register('POST', '/api/huggingface/pull', forwardCivitai);
+  router.register('POST', '/api/huggingface/upload', forwardCivitai);
   router.register('GET', '/api/loras', forwardCivitai);
 }
 

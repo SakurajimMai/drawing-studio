@@ -8,7 +8,9 @@ import { buildAgentGuide, buildMcpConfig, checkMcpConnection, MCP_FORMATS, norma
 import './agent-access.css';
 
 const API_SNIPPET_SCENARIOS = [
-  ['pull', '拉取 Civitai LoRA', 'POST /api/civitai/pull'],
+  ['pull', '拉取 Civitai 模型', 'POST /api/civitai/pull'],
+  ['civitai_post', '发布 Civitai 帖子', 'POST /api/civitai/posts'],
+  ['hf_upload', '上传至 HuggingFace', 'POST /api/huggingface/upload'],
   ['generate_v1', 'OpenAI 生图 + LoRA', 'POST /v1/images/generations'],
   ['generate_tasks', '原生任务 + LoRA', 'POST /api/tasks'],
 ];

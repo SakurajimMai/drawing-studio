@@ -196,6 +196,70 @@ test('buildCivitaiApiSnippets generates valid curl and Python examples for pull,
 
   assert.match(snippets.generate_tasks.curl, /\/api\/tasks/);
   assert.match(snippets.generate_tasks.python, /my_lora\.safetensors:0\.8/);
+
+  assert.match(snippets.civitai_post.curl, /\/api\/civitai\/posts/);
+  assert.match(snippets.civitai_post.python, /"gallery_ids"/);
+  assert.match(snippets.hf_upload.curl, /\/api\/huggingface\/upload/);
+  assert.match(snippets.hf_upload.python, /"repo_id"/);
+});
+
+test('civitaiDemo covers Civitai upload/post and HuggingFace search/resolve/pull/upload with token & path guards', async () => {
+  resetCivitaiDemoState();
+  const demoState = {
+    models: [],
+    modelDownloads: [],
+    gallery: [{ id: 'demo-g1', width: 832, height: 1216, media_type: 'image', params: { prompt: '1girl', steps: 28 } }],
+  };
+
+  // Host path rejection
+  await assert.rejects(
+    civitaiDemoApi('/api/civitai/posts', { method: 'POST', body: JSON.stringify({ file_path: '/etc/passwd' }) }, demoState),
+    /宿主机文件路径/,
+  );
+  await assert.rejects(
+    civitaiDemoApi('/api/huggingface/upload', { method: 'POST', body: JSON.stringify({ local_path: '/etc/passwd' }) }, demoState),
+    /宿主机文件路径/,
+  );
+
+  // HF upload blocked when HF token not configured yet
+  await assert.rejects(
+    civitaiDemoApi('/api/huggingface/upload', { method: 'POST', body: JSON.stringify({ repo_id: 'u/r', gallery_id: 'demo-g1' }) }, demoState),
+    /HuggingFace Token/,
+  );
+
+  // Civitai draft -> publish -> get lifecycle in Demo
+  const draft = await civitaiDemoApi(
+    '/api/civitai/posts',
+    { method: 'POST', body: JSON.stringify({ gallery_ids: ['demo-g1'], title: 'Demo Draft', nsfw: true, publish: false }) },
+    demoState,
+  );
+  assert.equal(draft.status, 'draft');
+  assert.ok(draft.tags.includes('nsfw'));
+  const pub = await civitaiDemoApi(`/api/civitai/posts/${draft.post_id}/publish`, { method: 'POST' }, demoState);
+  assert.equal(pub.status, 'published');
+  const got = await civitaiDemoApi(`/api/civitai/posts/${draft.post_id}`, {}, demoState);
+  assert.equal(got.published, true);
+
+  // HF search, resolve, pull, and upload after configuring token
+  await civitaiDemoApi(
+    '/api/integrations/tokens',
+    { method: 'POST', body: JSON.stringify({ hf_token: 'hf_demo_tok_9999', use_hf_mirror: true }) },
+    demoState,
+  );
+  const hfSearch = await civitaiDemoApi('/api/huggingface/search?q=MOSS', {}, demoState);
+  assert.equal(hfSearch.endpoint, 'https://hf-mirror.com');
+  assert.equal(hfSearch.items.length, 1);
+
+  const hfPulled = await civitaiDemoApi('/api/huggingface/pull', { method: 'POST', body: JSON.stringify({ source: 'Comfy-Org/MOSS-Image' }) }, demoState);
+  assert.equal(hfPulled.resolved.kind, 'vae');
+
+  const hfUp = await civitaiDemoApi(
+    '/api/huggingface/upload',
+    { method: 'POST', body: JSON.stringify({ repo_id: 'demo/art', gallery_id: 'demo-g1', path_in_repo: 'art/g1.png' }) },
+    demoState,
+  );
+  assert.equal(hfUp.ok, true);
+  assert.equal(hfUp.files[0].path, 'art/g1.png');
 });
 
 test('civitaiDemo handles token persistence, search, resolve, pull into demo state, and /api/loras cleanly', async () => {

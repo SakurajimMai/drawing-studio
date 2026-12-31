@@ -23,16 +23,22 @@ function createInitialTokenState() {
     hf_configured: false,
     hf_token_preview: '',
     use_hf_mirror: false,
+    hf_endpoint: 'https://huggingface.co',
+    hf_endpoint_mode: 'official',
     updated_at: Math.floor(Date.now() / 1000) - 3600,
   };
 }
 
 let tokenState = createInitialTokenState();
 let pullSeq = 9000;
+let postSeq = 500000;
+let demoPosts = new Map();
 
 export function resetCivitaiDemoState() {
   tokenState = createInitialTokenState();
   pullSeq = 9000;
+  postSeq = 500000;
+  demoPosts = new Map();
 }
 
 export function handlesCivitaiDemoPath(rawPath) {
@@ -43,6 +49,13 @@ export function handlesCivitaiDemoPath(rawPath) {
     path === '/api/civitai/search' ||
     path === '/api/civitai/resolve' ||
     path === '/api/civitai/pull' ||
+    path === '/api/civitai/upload' ||
+    path === '/api/civitai/posts' ||
+    /^\/api\/civitai\/posts\/\d+(\/publish)?$/.test(path) ||
+    path === '/api/huggingface/search' ||
+    path === '/api/huggingface/resolve' ||
+    path === '/api/huggingface/pull' ||
+    path === '/api/huggingface/upload' ||
     path === '/api/loras'
   );
 }
@@ -434,6 +447,8 @@ export async function civitaiDemoApi(rawPath, options = {}, demoState = null) {
     }
     if (typeof body.use_hf_mirror === 'boolean') {
       tokenState.use_hf_mirror = body.use_hf_mirror;
+      tokenState.hf_endpoint = body.use_hf_mirror ? 'https://hf-mirror.com' : 'https://huggingface.co';
+      tokenState.hf_endpoint_mode = body.use_hf_mirror ? 'mirror' : 'official';
     }
     tokenState.updated_at = Math.floor(Date.now() / 1000);
     return clone(tokenState);
@@ -441,7 +456,11 @@ export async function civitaiDemoApi(rawPath, options = {}, demoState = null) {
 
   if (path === '/api/civitai/search' && method === 'GET') {
     const q = (search.get('q') || '').trim().toLowerCase();
-    const types = (search.get('types') || 'LORA').trim().toLowerCase();
+    const rawTypes = (search.get('types') || 'LORA').trim().toLowerCase();
+    const typeAliasMap = { embedding: 'textualinversion', embeddings: 'textualinversion', upscale: 'upscaler', upscale_models: 'upscaler' };
+    const typeSet = rawTypes === 'all' || rawTypes === '*'
+      ? null
+      : new Set(rawTypes.split(',').map(s => typeAliasMap[s.trim()] || s.trim()).filter(Boolean));
     const baseModel = (search.get('base_model') || '').trim().toLowerCase();
     const sort = search.get('sort') || 'Highest Rated';
     const nsfw = search.get('nsfw') === 'true';
@@ -451,7 +470,7 @@ export async function civitaiDemoApi(rawPath, options = {}, demoState = null) {
     let items = makeDemoCatalog().map(item => decorateWithDriveState(item, demoModels));
     items = items.filter(item => {
       if (!nsfw && item.nsfw) return false;
-      if (types && item.type.toLowerCase() !== types) return false;
+      if (typeSet && !typeSet.has(item.type.toLowerCase())) return false;
       if (baseModel && !item.versions.some(v => String(v.base_model || '').toLowerCase() === baseModel)) return false;
       if (q) {
         const hay = JSON.stringify(item).toLowerCase();
@@ -594,6 +613,245 @@ export async function civitaiDemoApi(rawPath, options = {}, demoState = null) {
         preview_url: m.preview_url || m.cover || '',
       }));
     return rows;
+  }
+
+  const forbiddenPathKeys = ['file_path', 'filepath', 'local_path', 'source_path', 'host_path', 'path'];
+  const checkNoHostPaths = obj => {
+    if (obj && typeof obj === 'object' && forbiddenPathKeys.some(k => k in obj)) {
+      throw new Error('禁止传入宿主机文件路径参数，仅支持受控的 gallery_id 或 manga_book_id');
+    }
+  };
+
+  if (path === '/api/civitai/upload' && method === 'POST') {
+    checkNoHostPaths(body);
+    if (!tokenState.civitai_configured) {
+      throw new Error('尚未配置 Civitai API Key，请先在「设置」中配置有效的 Civitai API Key');
+    }
+    const ids = Array.isArray(body.gallery_ids) ? body.gallery_ids : body.gallery_id ? [body.gallery_id] : [];
+    if (!ids.length) throw new Error('请提供至少 1 个受控图库作品 ID（gallery_ids）');
+    const galleryList = demoState?.gallery || [];
+    const images = ids.map((gid, idx) => {
+      const item = galleryList.find(g => g.id === gid) || { id: gid, width: 896, height: 1280, media_type: 'image', params: {} };
+      if (item.media_type === 'video') throw new Error(`作品 ${gid} 是视频文件，仅支持上传图片`);
+      return {
+        gallery_id: gid,
+        uuid: `00000000-0000-4000-8000-${String(900000000000 + idx + 1)}`,
+        width: item.width || 896,
+        height: item.height || 1280,
+        url: '',
+        metadata_embedded: body.embed_metadata !== false,
+        metadata: {
+          prompt: item.params?.prompt || '',
+          negativePrompt: item.params?.negative_prompt || '',
+          steps: item.params?.steps || 28,
+          cfgScale: item.params?.cfg || 5.0,
+          seed: item.params?.seed || 42,
+          resources: [],
+        },
+      };
+    });
+    return { ok: true, images };
+  }
+
+  if (path === '/api/civitai/posts' && method === 'POST') {
+    checkNoHostPaths(body);
+    if (!tokenState.civitai_configured) {
+      throw new Error('尚未配置 Civitai API Key，请先在「设置」中配置有效的 Civitai API Key');
+    }
+    const up = await civitaiDemoApi('/api/civitai/upload', { method: 'POST', body: JSON.stringify({ gallery_ids: body.gallery_ids, gallery_id: body.gallery_id, embed_metadata: body.embed_metadata }) }, demoState);
+    const pid = ++postSeq;
+    const isPub = Boolean(body.publish);
+    const tags = Array.isArray(body.tags) ? [...body.tags] : [];
+    if (body.nsfw && !tags.some(t => String(t).toLowerCase() === 'nsfw')) tags.push('nsfw');
+    const post = {
+      ok: true,
+      post_id: pid,
+      url: `https://civitai.com/posts/${pid}`,
+      status: isPub ? 'published' : 'draft',
+      published: isPub,
+      published_at: isPub ? new Date().toISOString() : null,
+      title: String(body.title || '').trim(),
+      detail: String(body.detail ?? body.description ?? '').trim(),
+      tags,
+      nsfw: Boolean(body.nsfw),
+      model_version_id: body.model_version_id || null,
+      image_count: up.images.length,
+      author: 'demo_creator',
+      processing_image_ids: [],
+      images: up.images,
+    };
+    demoPosts.set(String(pid), post);
+    return clone(post);
+  }
+
+  const pubMatch = path.match(/^\/api\/civitai\/posts\/(\d+)\/publish$/);
+  if (pubMatch && method === 'POST') {
+    if (!tokenState.civitai_configured) {
+      throw new Error('尚未配置 Civitai API Key，请先在「设置」中配置有效的 Civitai API Key');
+    }
+    const pid = pubMatch[1];
+    const post = demoPosts.get(pid) || {
+      ok: true,
+      post_id: Number(pid),
+      url: `https://civitai.com/posts/${pid}`,
+      title: 'Demo Post',
+      detail: '',
+      tags: [],
+      nsfw: false,
+      model_version_id: null,
+      image_count: 1,
+      author: 'demo_creator',
+      processing_image_ids: [],
+    };
+    post.status = 'published';
+    post.published = true;
+    post.published_at = new Date().toISOString();
+    demoPosts.set(pid, post);
+    return clone(post);
+  }
+
+  const getPostMatch = path.match(/^\/api\/civitai\/posts\/(\d+)$/);
+  if (getPostMatch && method === 'GET') {
+    if (!tokenState.civitai_configured) {
+      throw new Error('尚未配置 Civitai API Key，请先在「设置」中配置有效的 Civitai API Key');
+    }
+    const pid = getPostMatch[1];
+    const post = demoPosts.get(pid);
+    if (!post) throw new Error(`找不到 Civitai 帖子 #${pid}`);
+    return clone(post);
+  }
+
+  if (path === '/api/huggingface/search' && method === 'GET') {
+    const q = (search.get('q') || '').trim().toLowerCase();
+    const ep = tokenState.hf_endpoint || 'https://huggingface.co';
+    const demoRepos = [
+      { repo_id: 'Comfy-Org/MOSS-Image', author: 'Comfy-Org', pipeline_tag: 'text-to-image', library_name: 'safetensors', downloads: 92400, likes: 680, private: false, gated: false, tags: ['moss', 'text-to-image', 'safetensors'], last_modified: '2026-12-20T08:00:00Z', hf_url: `${ep}/Comfy-Org/MOSS-Image` },
+      { repo_id: 'LyliaEngine/waiIllustriousSDXL_v170', author: 'LyliaEngine', pipeline_tag: 'text-to-image', library_name: 'diffusers', downloads: 215000, likes: 1420, private: false, gated: false, tags: ['sdxl', 'illustrious', 'anime'], last_modified: '2026-12-18T10:00:00Z', hf_url: `${ep}/LyliaEngine/waiIllustriousSDXL_v170` },
+      { repo_id: 'HiggsQi/essay-humanizer', author: 'HiggsQi', pipeline_tag: 'text-generation', library_name: 'gguf', downloads: 48200, likes: 910, private: false, gated: false, tags: ['llm', 'gguf', 'qwen3.5'], last_modified: '2026-12-22T12:00:00Z', hf_url: `${ep}/HiggsQi/essay-humanizer` },
+    ].filter(r => !q || JSON.stringify(r).toLowerCase().includes(q));
+    return { endpoint: ep, use_hf_mirror: Boolean(tokenState.use_hf_mirror), items: demoRepos };
+  }
+
+  if (path === '/api/huggingface/resolve' && method === 'POST') {
+    const raw = String(body.source || body.input || body.repo_id || 'Comfy-Org/MOSS-Image').trim();
+    const ep = tokenState.hf_endpoint || 'https://huggingface.co';
+    const rid = raw.replace(/^https?:\/\/[^/]+\//, '').split('/').slice(0, 2).join('/') || 'Comfy-Org/MOSS-Image';
+    const file = {
+      repo_path: 'vae/flux2-vae.safetensors',
+      filename: 'flux2-vae.safetensors',
+      size_bytes: 335_544_320,
+      approx_gb: 0.3125,
+      sha256: '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
+      recommended_kind: 'vae',
+      download_url: `${ep}/${rid}/resolve/main/vae/flux2-vae.safetensors`,
+      already_in_drive: false,
+      existing_model_id: null,
+    };
+    return {
+      ok: true,
+      repo: {
+        repo_id: rid,
+        repo_type: body.repo_type || 'model',
+        revision: body.revision || 'main',
+        author: rid.split('/')[0],
+        private: false,
+        gated: false,
+        pipeline_tag: 'text-to-image',
+        library_name: 'safetensors',
+        tags: ['safetensors'],
+        downloads: 92400,
+        likes: 680,
+        endpoint: ep,
+        use_hf_mirror: Boolean(tokenState.use_hf_mirror),
+        hf_url: `${ep}/${rid}`,
+        total_files: 3,
+        total_weight_files: 1,
+        already_in_drive: false,
+        selected_file: file,
+        files: [file],
+      },
+    };
+  }
+
+  if (path === '/api/huggingface/pull' && method === 'POST') {
+    const resolvedResp = await civitaiDemoApi('/api/huggingface/resolve', { method: 'POST', body: JSON.stringify(body) }, demoState);
+    const repo = resolvedResp.repo;
+    const chosen = repo.selected_file;
+    const kind = body.kind || chosen.recommended_kind;
+    const filename = body.filename || chosen.filename;
+    const jobId = `dl_hf_${++pullSeq}`;
+    const job = {
+      id: jobId,
+      drive_file_id: 'demo-drive-' + jobId,
+      name: `${repo.repo_id} · ${filename}`,
+      filename,
+      kind,
+      mode: 'server',
+      status: 'completed',
+      downloaded_bytes: chosen.size_bytes,
+      total_bytes: chosen.size_bytes,
+      progress: 100.0,
+      speed_bps: 0,
+      eta_seconds: 0,
+      skipped: false,
+      created_at: Math.floor(Date.now() / 1000),
+      updated_at: Date.now() / 1000,
+    };
+    if (demoState) {
+      demoState.modelDownloads = [job, ...(demoState.modelDownloads || [])];
+    }
+    return {
+      ok: true,
+      resolved: {
+        repo_id: repo.repo_id,
+        revision: repo.revision,
+        repo_path: chosen.repo_path,
+        filename,
+        kind,
+        size_bytes: chosen.size_bytes,
+        approx_gb: chosen.approx_gb,
+        sha256: chosen.sha256,
+        endpoint: repo.endpoint,
+      },
+      job,
+    };
+  }
+
+  if (path === '/api/huggingface/upload' && method === 'POST') {
+    checkNoHostPaths(body);
+    if (!tokenState.hf_configured) {
+      throw new Error('尚未配置 HuggingFace Token，请先在「设置」中配置具备写权限的 HF Token');
+    }
+    const repoId = String(body.repo_id || 'demo-user/drawing-studio-archive').trim();
+    const repoType = body.repo_type === 'model' ? 'model' : 'dataset';
+    const rev = body.revision || 'main';
+    const prefix = repoType === 'dataset' ? 'datasets/' : '';
+    const sourceKind = body.manga_book_id ? 'manga_book' : 'gallery';
+    const sourceId = String(body.manga_book_id || body.gallery_id || '');
+    if (!sourceId) throw new Error('请提供 gallery_id 或 manga_book_id');
+    const targetPath = String(body.path_in_repo || (sourceKind === 'manga_book' ? `${sourceId}.cbz` : `${sourceId}.png`)).replace(/^\/+/, '');
+    const oid = 'demo_commit_9f8e7d6c5b4a3210';
+    return {
+      ok: true,
+      repo_id: repoId,
+      repo_type: repoType,
+      revision: rev,
+      repo_url: `https://huggingface.co/${prefix}${repoId}`,
+      commit_oid: oid,
+      commit_url: `https://huggingface.co/${prefix}${repoId}/commit/${oid}`,
+      commit_message: body.commit_message || `Upload ${targetPath} via Drawing Studio`,
+      source_kind: sourceKind,
+      source_id: sourceId,
+      files: [
+        {
+          path: targetPath,
+          size_bytes: 1_048_576,
+          sha256: 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+          upload_mode: sourceKind === 'manga_book' ? 'lfs' : 'regular',
+          url: `https://huggingface.co/${prefix}${repoId}/blob/${rev}/${targetPath}`,
+        },
+      ],
+    };
   }
 
   throw new Error(`Demo Civitai 接口未匹配：${method} ${path}`);

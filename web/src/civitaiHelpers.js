@@ -149,7 +149,8 @@ export function defaultDriveKindForCivitaiType(type, fallback = 'loras') {
   if (norm === 'checkpoint' || norm === 'checkpoints') return 'checkpoints';
   if (norm === 'vae') return 'vae';
   if (norm === 'controlnet') return 'controlnet';
-  if (norm === 'textualinversion' || norm === 'embeddings') return 'embeddings';
+  if (norm === 'textualinversion' || norm === 'embedding' || norm === 'embeddings') return 'embeddings';
+  if (norm === 'upscaler' || norm === 'upscale' || norm === 'upscale_models') return 'upscale_models';
   if (norm === 'lora' || norm === 'locon' || norm === 'dora' || norm === 'loras') return 'loras';
   return fallback || 'loras';
 }
@@ -442,6 +443,37 @@ export function buildCivitaiApiSnippets({
       },
       timeout: 60,
       printCode: 'print("Queued task:", resp.json()["id"])',
+    }),
+    civitai_post: buildPostSnippets({
+      base,
+      token,
+      endpoint: '/api/civitai/posts',
+      payload: {
+        gallery_ids: ['demo-gal-1'],
+        title: 'Lantern Courtyard Study',
+        detail: 'Created with Drawing Studio & MOSS SFT.',
+        tags: ['anime', 'illustration', 'moss'],
+        publish: false,
+        embed_metadata: true,
+      },
+      timeout: 90,
+      printCode: 'post = resp.json()\nprint("Civitai post:", post["post_id"], post["status"], post["url"])',
+    }),
+    hf_upload: buildPostSnippets({
+      base,
+      token,
+      endpoint: '/api/huggingface/upload',
+      payload: {
+        repo_id: 'your-username/drawing-studio-archive',
+        repo_type: 'dataset',
+        gallery_id: 'demo-gal-1',
+        path_in_repo: 'artworks/',
+        create_repo: true,
+        private: true,
+        include_metadata: true,
+      },
+      timeout: 180,
+      printCode: 'res = resp.json()\nprint("HF commit:", res["commit_url"])',
     }),
   };
 }

@@ -131,12 +131,15 @@ def get_integrations_status(
 ) -> dict:
     """Return sanitized provider token configuration status (never raw tokens)."""
     eff = get_effective_tokens(drive_obj, settings_fn, path=path)
+    hf_endpoint = 'https://hf-mirror.com' if eff['use_hf_mirror'] else 'https://huggingface.co'
     return {
         'civitai_configured': bool(eff['civitai_token']),
         'civitai_token_preview': mask_token_preview(eff['civitai_token']),
         'hf_configured': bool(eff['hf_token']),
         'hf_token_preview': mask_token_preview(eff['hf_token']),
         'use_hf_mirror': bool(eff['use_hf_mirror']),
+        'hf_endpoint': hf_endpoint,
+        'hf_endpoint_mode': 'mirror' if eff['use_hf_mirror'] else 'official',
         'updated_at': eff['updated_at'],
     }
 
@@ -901,8 +904,40 @@ async def search_civitai_models(
     if sort and str(sort).strip():
         params.append(('sort', str(sort).strip()))
 
-    type_items = [t.strip() for t in str(types or '').split(',') if t.strip()]
-    for t in type_items:
+    type_aliases = {
+        'lora': 'LORA',
+        'loras': 'LORA',
+        'locon': 'LoCon',
+        'lycoris': 'LoCon',
+        'dora': 'DoRA',
+        'checkpoint': 'Checkpoint',
+        'checkpoints': 'Checkpoint',
+        'vae': 'VAE',
+        'textualinversion': 'TextualInversion',
+        'textual_inversion': 'TextualInversion',
+        'textual inversion': 'TextualInversion',
+        'embedding': 'TextualInversion',
+        'embeddings': 'TextualInversion',
+        'upscaler': 'Upscaler',
+        'upscale': 'Upscaler',
+        'upscale_models': 'Upscaler',
+        'controlnet': 'Controlnet',
+        'hypernetwork': 'Hypernetwork',
+        'motionmodule': 'MotionModule',
+        'poses': 'Poses',
+        'wildcards': 'Wildcards',
+        'other': 'Other',
+    }
+    raw_types = str(types or '').strip()
+    if raw_types.lower() in {'all', '*'}:
+        type_items: list[str] = []
+    else:
+        type_items = [
+            type_aliases.get(t.strip().lower(), t.strip())
+            for t in raw_types.split(',')
+            if t.strip()
+        ]
+    for t in dict.fromkeys(type_items):
         params.append(('types', t))
 
     bm_items = [b.strip() for b in str(base_model or '').split(',') if b.strip()]
@@ -1530,6 +1565,7 @@ def create_civitai_router(
     get_drive: Callable,
     get_settings: Callable,
     get_downloader: Callable,
+    get_gallery: Callable = lambda: None,
     client_factory_getter: Callable | None = None,
 ) -> APIRouter:
     """Create FastAPI APIRouter for /api/integrations/tokens, /api/civitai/*, and /api/loras."""
@@ -1667,6 +1703,9 @@ def create_civitai_router(
             }
             return {'ok': True, 'resolved': resolved_summary, 'job': job}
         except (ValueError, AdapterError) as exc:
+            if isinstance(exc, AdapterError) and 'Google Drive' in str(exc):
+                from .huggingface import coded_error
+                return coded_error(400, str(exc), 'drive_not_configured')
             status_code = 400 if isinstance(exc, ValueError) or '尚未配置' in str(exc) or '不支持' in str(exc) or '无效' in str(exc) else 502
             raise HTTPException(status_code, str(exc)) from None
 
@@ -1674,5 +1713,15 @@ def create_civitai_router(
     async def get_loras(q: str = '', family: str = '', status: str = ''):
         db = get_db()
         return list_loras_from_db(db, q=q, family=family, status=status)
+
+    from .civitai_publish import register_civitai_publish_routes
+    register_civitai_publish_routes(
+        router,
+        get_db=get_db,
+        get_drive=get_drive,
+        get_settings=get_settings,
+        get_gallery=get_gallery,
+        client_factory_getter=client_factory_getter,
+    )
 
     return router

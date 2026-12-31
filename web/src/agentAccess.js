@@ -37,7 +37,8 @@ export function buildAgentGuide(origin, token) {
     'MCP (Streamable HTTP): ' + origin + '/mcp',
     'OpenAI Base URL (/v1): ' + origin + '/v1',
     'Native Tasks API: POST ' + origin + '/api/tasks',
-    'Civitai Pull API: POST ' + origin + '/api/civitai/pull',
+    'Civitai Pull & Post API: POST ' + origin + '/api/civitai/pull | POST ' + origin + '/api/civitai/posts',
+    'HuggingFace Pull & Upload API: POST ' + origin + '/api/huggingface/pull | POST ' + origin + '/api/huggingface/upload',
     'Auth Header: Authorization: Bearer ' + (token || KEY_PLACEHOLDER),
   ].join('\n');
 }

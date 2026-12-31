@@ -4,7 +4,7 @@
 
 # Drawing Studio
 
-**ComfyUI Image & Video Studio · Comic / Doujinshi / Short Drama Creative Studio (Full-Auto Multi-Page + 4-Stage Pipeline) · Dedicated Manga Bookshelf & Immersive Reader · Civitai LoRA Direct-to-Drive Hub · Private LLM Hosting (Qwen4 NInfer / Essay Humanizer v2.0) · Streamable HTTP MCP Gateway · 1-Click OAuth · Zero-Code Plugin Extensibility**
+**ComfyUI Image & Video Studio · Comic / Doujinshi / Short Drama Creative Studio (Full-Auto Multi-Page + 4-Stage Pipeline) · Dedicated Manga Bookshelf & Immersive Reader · Civitai Full-Type Pull & Post Publishing · HuggingFace Hub Pull & Commit/LFS Upload · Private LLM Hosting (Qwen4 NInfer / Essay Humanizer v2.0) · Streamable HTTP MCP Gateway · 1-Click OAuth · Zero-Code Plugin Extensibility**
 
 [简体中文](./README.md) · **English**
 
@@ -37,7 +37,7 @@
 | **Decoupled Compute, Storage & Control** | Lightweight FastAPI + SQLite WAL + React/Vite control plane stays usable even when GPUs are off — manage galleries, pull Civitai LoRAs, or storyboard & typeset comics at **0 CU** cost. Colab and Drive support **separate Google accounts via 1-click link login**. |
 | **Full Native ComfyUI + Dual Inference Engines** | Structured forms and dynamic `ui_schema` parameter panels abstract controls (supporting both ComfyUI API Format and LiteGraph JSON), with protected `/comfy/` access anytime. Integrated **LLM Studio** runs `NInfer` and `llama.cpp` on isolated Colab instances. |
 | **End-to-End Comic & Drama Pipeline** | Character turnaround bible → 0-CU local / LLM storyboard breakdown → Regional attention anti-bleed & MOSS spatial multi-panel generation → Halftone screentone + speech-bubble typesetting published to the separated Manga Bookshelf / `.cbz` or MiniMax H3 vertical drama splicing → Google Drive archival. |
-| **Modular & Zero-Invasion Extensibility** | Single `studio.sqlite3` database shared across the Web UI, Streamable HTTP `/mcp` (19 typed tools), and OpenAI-compatible `/v1/*` APIs using the same `ds-` Bearer keys; domain-decoupled packages with hot-reloadable `data/extensions/*.json` manifests and `data/plugins/*.py` sandboxed plugins. |
+| **Modular & Zero-Invasion Extensibility** | Single `studio.sqlite3` database shared across the Web UI, Streamable HTTP `/mcp` (29 typed tools), and OpenAI-compatible `/v1/*` APIs using the same `ds-` Bearer keys; domain-decoupled packages with hot-reloadable `data/extensions/*.json` manifests and `data/plugins/*.py` sandboxed plugins. |
 
 ---
 
@@ -220,7 +220,7 @@ Open **Settings → Account Authorization** in the web UI:
 ```mermaid
 flowchart LR
     Client["Browser PWA / Mobile<br/>MCP Clients · Coding Agents · OpenAI SDK"]
-    CP["Drawing Studio Control Plane (FastAPI + SQLite WAL)<br/>• Auth (Async scrypt + Persistent Sessions + ds- Keys)<br/>• Streamable HTTP MCP (/mcp · 19 Typed Tools)<br/>• Task Queue & Dual-Port / Dual-Engine Scheduler<br/>• 3-Tier Gallery & Manga Bookshelf (512M/256M LRU)<br/>• Bounded 8 MiB Streaming Downloader"]
+    CP["Drawing Studio Control Plane (FastAPI + SQLite WAL)<br/>• Auth (Async scrypt + Persistent Sessions + ds- Keys)<br/>• Streamable HTTP MCP (/mcp · 29 Typed Tools)<br/>• Task Queue & Dual-Port / Dual-Engine Scheduler<br/>• 3-Tier Gallery & Manga Bookshelf (512M/256M LRU)<br/>• Bounded 8 MiB Streaming Downloader"]
     ColabImg["Google Colab · Image GPU<br/>ComfyUI Workers (:8188 / :8189)<br/>MOSS / SDXL / MiniMax H3 / SeedVR2 / RIFE"]
     ColabLlm["Google Colab · LLM GPU<br/>NInfer / llama-server (:18080)<br/>Keep-Alive WS Pool / SSE Heartbeat / Optional FRP"]
     Drive["Google Drive (Dedicated Storage Account)<br/>DrawingStudio/<br/>├── models/ (14 Folders incl. llm/)<br/>├── workflows/<br/>└── outputs/projects/<Project>/"]
@@ -256,13 +256,13 @@ bearer_token_env_var = "DRAWING_API_KEY"
 Try asking the client to check the drawing runtime and list workflows. `create_comic` saves a draft. Use `edit_comic_panel` to bind existing artwork or edit dialogue with one-based page and panel numbers. `start_comic` queues GPU tasks for any missing artwork. Check storage and compute costs before requesting downloads or production.
 
 <details>
-<summary>🧰 View All 19 Built-in MCP Tools (Grouped by Annotations)</summary>
+<summary>🧰 View All 29 Built-in MCP Tools (Grouped by Annotations)</summary>
 
 | Category / Annotation | Tool Names | Description |
 | :--- | :--- | :--- |
-| **Read-Only State & Assets (`READ`)** | `studio_status`, `list_models`, `list_workflows`, `list_downloads`, `list_tasks`, `get_task`, `list_gallery`, `storyboard`, `list_comics`, `get_comic` | 0-CU queries for GPU/queue state, installed checkpoints & LoRAs, workflows, download jobs, task progress, gallery search, local rule-based storyboarding, and multi-page comic jobs/pages (1-based page numbers) |
-| **External Catalog Lookup (`LOOKUP`)** | `search_civitai`, `resolve_civitai` | Search Civitai LoRAs or resolve links / AIR URNs / model IDs into version metadata without downloading files |
-| **Downloads & Production (`WRITE`)** | `pull_civitai_lora`, `submit_task`, `create_comic`, `start_comic` | Pull a Civitai LoRA version to Google Drive, enqueue generation tasks (`loras: ["name:weight"]`), save a multi-page comic draft (without starting a GPU), or start/resume comic production using the latest `revision` |
+| **Read-Only State & Assets (`READ`)** | `studio_status`, `integrations_status`, `list_models`, `list_workflows`, `list_downloads`, `list_tasks`, `get_task`, `list_gallery`, `storyboard`, `list_comics`, `get_comic` | 0-CU queries for GPU/queue state, sanitized Civitai & HuggingFace token/endpoint status, installed checkpoints & LoRAs, workflows, download jobs, task progress, gallery search, local rule-based storyboarding, and multi-page comic jobs/pages (1-based page numbers) |
+| **External Catalog & Post Lookup (`LOOKUP`)** | `search_civitai`, `resolve_civitai`, `get_civitai_post`, `search_huggingface`, `resolve_huggingface` | Search all Civitai model types (`LORA`, `LoCon`, `Checkpoint`, `VAE`, `Embedding`, `Upscaler`, `Controlnet`), resolve links / AIR URNs / IDs, query Civitai post details, or search HuggingFace Hub repos and inspect weight files, sizes, SHA-256 & Drive folder mapping |
+| **Pull, Upload, Publish & Production (`WRITE` / `PUBLISH`)** | `pull_civitai_lora`, `pull_civitai_model`, `upload_civitai_image`, `create_civitai_post`, `publish_civitai_post`, `pull_huggingface_model`, `upload_to_huggingface`, `submit_task`, `create_comic`, `start_comic` | Stream any Civitai or HuggingFace model directly into its Google Drive folder; upload controlled gallery images (auto-restoring from Drive & losslessly embedding A1111 + `Civitai resources` PNG metadata) to Civitai and create/publish posts; commit controlled gallery items or manga `.cbz` archives to HuggingFace (`model`/`dataset`) via HTTP Commit + LFS; queue generation tasks or multi-page comic production |
 | **Edits & Cancellation (`EDIT`)** | `cancel_task`, `edit_comic_panel`, `pause_comic` | Cancel queued/running tasks, bind gallery artwork or update dialogue on a 1-based page/panel (guarded by optimistic `revision`), or pause a running comic job cleanly after its current step |
 
 </details>
@@ -360,7 +360,7 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 
 Drawing Studio is organized into domain-focused packages with a **dual-track, zero-core-invasion extension engine**:
 
-- **Backend Domain Packages**: `backend/routers/` (11 domain route modules incl. `/api/manga*` & `/api/studio/comics*`), `backend/mcp_gateway.py` + `backend/mcp_tools.py` (stateless Streamable HTTP MCP gateway & 19 typed tools), `backend/manga.py` (gallery/manga separation, chapter-contiguous publishing & safe `.cbz` import/export), `backend/workflow_engine/` (`ui_schema` inference & coercion, dynamic loader registry, `WorkflowMutator`, regional attention & H3/SeedVR2 compilers), `backend/studio_engine/` (blueprint & page-template registries, storyboarder, `comic_plan`/`comic_runs` multi-page automation, screentone/bubble compositor, `.cbz` exporter), and `backend/extensions.py`.
+- **Backend Domain Packages**: `backend/routers/` (11 domain route modules incl. `/api/manga*` & `/api/studio/comics*`), `backend/mcp_gateway.py` + `backend/mcp_tools.py` (stateless Streamable HTTP MCP gateway & 29 typed tools), `backend/civitai.py` + `backend/civitai_publish.py` (full-type Civitai search/pull, lossless A1111/`Civitai resources` PNG chunk injection & official Civitai MCP image upload/post publishing), `backend/huggingface.py` (pure-`httpx` HuggingFace Hub search/resolve/pull & controlled HTTP Commit + LFS uploader), `backend/manga.py` (gallery/manga separation, chapter-contiguous publishing & safe `.cbz` import/export), `backend/workflow_engine/` (`ui_schema` inference & coercion, dynamic loader registry, `WorkflowMutator`, regional attention & H3/SeedVR2 compilers), `backend/studio_engine/` (blueprint & page-template registries, storyboarder, `comic_plan`/`comic_runs` multi-page automation, screentone/bubble compositor, `.cbz` exporter), and `backend/extensions.py`.
 - **Frontend Domain Packages**: `web/src/domain/` (priority-weighted workflow category registry & sync state), `web/src/components/{MangaBookshelf,MangaReader}.jsx` + `web/src/mangaUtils.js` (dedicated Manga & Doujinshi Bookshelf and immersive reader), `web/src/components/AgentAccess.jsx` + `web/src/clipboard.js` (unified API keys & MCP access panel with plain-HTTP clipboard fallback), `web/src/components/{draw,pickers,studio}/` (dynamic custom parameter panel, pickers, full-auto `ComicWorkshop` & 4-stage Creative Studio), and `web/src/demo/` (pluggable client router).
 - **Zero-Code JSON Manifests (`data/extensions/*.json`)**: Register catalog models, download packs, third-party ComfyUI loader node mappings, Creative Studio blueprints, and comic page templates — hot-reloadable anytime via `POST /api/extensions/reload`.
 - **Sandboxed Python Plugins (`data/plugins/*.py`)**: Mount authenticated FastAPI sub-routers (`/api/ext/<plugin_id>/*`), `WorkflowMutator` graph hooks, and lifecycle listeners via `register(ctx)` with automatic fault isolation and rollback.
