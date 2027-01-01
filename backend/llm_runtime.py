@@ -35,6 +35,7 @@ from .runtime import (
     _strip_xssi,
     effective_gpu_vram_gb,
     normalize_colab_account_id,
+    normalize_race_targets,
     normalize_start_policy,
     parse_nvidia_smi_memory,
     private_json,
@@ -374,6 +375,7 @@ DEFAULT_LLM_CONFIG = {
     'account_id': '',
     'gpu_strategy': 'single',
     'fallback_gpus': ['L4', 'A100', 'H100', 'G4'],
+    'race_targets': [],
     'min_vram_gb': 24,
     'auto_retry': False,
     'max_retries': 20,
@@ -705,18 +707,34 @@ def normalize_llm_config(patch: dict | None = None, base: dict | None = None) ->
     if merged.get('account_id'):
         merged['account_id'] = normalize_colab_account_id(merged['account_id'])
 
+    raw_strategy = str(p.get('gpu_strategy', merged.get('gpu_strategy', 'single')) or 'single').strip().lower()
+    raw_race_targets = p.get('race_targets', merged.get('race_targets'))
     policy = normalize_start_policy(
         merged['gpu'],
-        gpu_strategy=p.get('gpu_strategy', merged.get('gpu_strategy', 'single')),
+        gpu_strategy=raw_strategy,
         fallback_gpus=p.get('fallback_gpus', merged.get('fallback_gpus')),
+        race_targets=raw_race_targets if raw_strategy == 'race' else None,
         min_vram_gb=p.get('min_vram_gb', merged.get('min_vram_gb', 24)),
         auto_retry=p.get('auto_retry', merged.get('auto_retry')),
         max_retries=p.get('max_retries', merged.get('max_retries')),
         retry_interval=p.get('retry_interval', merged.get('retry_interval')),
         min_retry_interval=0.0,
+        default_high_ram=merged['high_ram'],
     )
     merged['gpu_strategy'] = policy['gpu_strategy']
-    merged['fallback_gpus'] = policy['candidate_gpus']
+    if policy['gpu_strategy'] == 'race':
+        merged['race_targets'] = policy['race_targets']
+        merged['gpu'] = policy['gpu']
+    else:
+        merged['fallback_gpus'] = policy['candidate_gpus']
+        if 'race_targets' in p:
+            merged['race_targets'] = (
+                normalize_race_targets(p['race_targets'], default_high_ram=merged['high_ram'])
+                if p['race_targets']
+                else []
+            )
+        elif not isinstance(merged.get('race_targets'), list):
+            merged['race_targets'] = []
     merged['min_vram_gb'] = policy['min_vram_gb']
     merged['auto_retry'] = bool(p.get('auto_retry', merged.get('auto_retry', False)))
     merged['max_retries'] = int(p.get('max_retries', merged.get('max_retries', 20)) or 20)
@@ -857,25 +875,44 @@ class LlmRuntime(ColabRuntimeBase):
         if payload:
             self.update_config(payload)
         cfg = self._config
-        aid = self._effective_account_id(cfg.get('account_id') or None)
         policy = normalize_start_policy(
             cfg['gpu'],
             gpu_strategy=cfg['gpu_strategy'],
             fallback_gpus=cfg['fallback_gpus'],
+            race_targets=cfg.get('race_targets'),
             min_vram_gb=cfg['min_vram_gb'],
             auto_retry=cfg['auto_retry'],
             max_retries=cfg['max_retries'],
             retry_interval=cfg['retry_interval'],
             min_retry_interval=self._min_retry_interval,
+            default_high_ram=bool(cfg.get('high_ram')),
         )
-        compat_gpus = validate_ninfer_gpu_compatibility(
-            cfg,
-            [policy['gpu']] if policy['gpu_strategy'] == 'single' else policy['candidate_gpus'],
-            gpu_strategy=policy['gpu_strategy'],
-        )
-        if policy['gpu_strategy'] == 'fallback':
-            policy['candidate_gpus'] = compat_gpus
-            policy['gpu'] = compat_gpus[0]
+        if policy['gpu_strategy'] == 'race':
+            self._validate_race_accounts_configured(policy['race_targets'])
+            checked_targets = []
+            for t in policy['race_targets']:
+                compat = validate_ninfer_gpu_compatibility(cfg, t['gpus'], gpu_strategy='race')
+                checked_targets.append({**t, 'gpu': compat[0], 'gpus': compat})
+            policy['race_targets'] = checked_targets
+            policy['gpu'] = checked_targets[0]['gpu']
+            policy['candidate_gpus'] = list(dict.fromkeys(g for t in checked_targets for g in t['gpus']))
+            aid = checked_targets[0]['account_id']
+            init_msg = (
+                f"正在并发启动 {len(checked_targets)} 账号大模型抢卡竞速（"
+                + ' / '.join(f"{t['account_id']}→{'/'.join(t['gpus'])}" for t in checked_targets)
+                + '）'
+            )
+        else:
+            aid = self._effective_account_id(cfg.get('account_id') or None)
+            compat_gpus = validate_ninfer_gpu_compatibility(
+                cfg,
+                [policy['gpu']] if policy['gpu_strategy'] == 'single' else policy['candidate_gpus'],
+                gpu_strategy=policy['gpu_strategy'],
+            )
+            if policy['gpu_strategy'] == 'fallback':
+                policy['candidate_gpus'] = compat_gpus
+                policy['gpu'] = compat_gpus[0]
+            init_msg = '正在核对大模型 GPU 可用性'
         self._schedule_close_proxy_pool()
         self._control_kernel_id = None
         self._kernel_verified_id = None
@@ -885,7 +922,7 @@ class LlmRuntime(ColabRuntimeBase):
             mode=cfg['mode'],
             aid=aid,
             high_ram=bool(cfg.get('high_ram')),
-            init_message='正在核对大模型 GPU 可用性',
+            init_message=init_msg,
             extra_fields={
                 'engine': cfg.get('engine', 'llama_cpp'),
                 'model_alias': cfg['model_alias'],
@@ -965,27 +1002,45 @@ class LlmRuntime(ColabRuntimeBase):
             self._post_inflight = False
             try:
                 cfg = dict(self._config)
-                aid = self._effective_account_id(cfg.get('account_id') or None)
-                policy, candidates, start_balance = await self._resolve_start_candidates(
-                    aid=aid,
-                    fallback_gpu=cfg['gpu'],
-                    fallback_strategy=cfg['gpu_strategy'],
-                    use_high_ram=bool(cfg.get('high_ram')),
-                    single_ineligible_msg='所选 GPU 不在当前账号真实可用列表中',
-                    validate_candidates=lambda gpus, strategy: validate_ninfer_gpu_compatibility(
-                        cfg, gpus, gpu_strategy=strategy
-                    ),
-                )
+                effective_strategy = self.handle.get('gpu_strategy') or cfg.get('gpu_strategy') or 'single'
+                if effective_strategy == 'race':
+                    targets = list(self.handle.get('race_targets') or cfg.get('race_targets') or [])
+                    assigned, aid, target_gpu, _, start_balance = await self._allocate_colab_race(
+                        race_targets=targets,
+                        min_vram_gb=float(self.handle.get('min_vram_gb') or 0.0),
+                        retry_max=int(self.handle.get('retry_max') or 0),
+                        retry_interval=float(
+                            self.handle.get('retry_interval')
+                            if self.handle.get('retry_interval') is not None
+                            else 25.0
+                        ),
+                        validate_candidates=lambda gpus, strategy: validate_ninfer_gpu_compatibility(
+                            cfg, gpus, gpu_strategy=strategy
+                        ),
+                        instance_noun=' LLM 实例',
+                    )
+                else:
+                    aid = self._effective_account_id(cfg.get('account_id') or None)
+                    policy, candidates, start_balance = await self._resolve_start_candidates(
+                        aid=aid,
+                        fallback_gpu=cfg['gpu'],
+                        fallback_strategy=cfg['gpu_strategy'],
+                        use_high_ram=bool(cfg.get('high_ram')),
+                        single_ineligible_msg='所选 GPU 不在当前账号真实可用列表中',
+                        validate_candidates=lambda gpus, strategy: validate_ninfer_gpu_compatibility(
+                            cfg, gpus, gpu_strategy=strategy
+                        ),
+                    )
 
-                assigned, target_gpu = await self._allocate_colab_instance(
-                    aid=aid,
-                    candidates=candidates,
-                    retry_max=policy['retry_max'],
-                    retry_interval=policy['retry_interval'],
-                    use_high_ram=bool(cfg.get('high_ram')),
-                    start_balance=start_balance,
-                    instance_noun=' LLM 实例',
-                )
+                    assigned, target_gpu = await self._allocate_colab_instance(
+                        aid=aid,
+                        candidates=candidates,
+                        retry_max=policy['retry_max'],
+                        retry_interval=policy['retry_interval'],
+                        use_high_ram=bool(cfg.get('high_ram')),
+                        start_balance=start_balance,
+                        instance_noun=' LLM 实例',
+                    )
                 if self.cu_ledger is not None:
                     self.cu_ledger.bind_endpoint(
                         self.scope,

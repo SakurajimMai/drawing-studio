@@ -22,7 +22,7 @@ flowchart TD
 
   subgraph Backend["FastAPI 控制面 (backend)"]
     MainApp["main.py + routers/*<br/>(应用入口、鉴权中间件与 11 个领域路由模块)"]
-    McpGw["mcp_gateway.py + mcp_tools.py<br/>(无状态 Streamable HTTP MCP 网关 · 29 个工具)"]
+    McpGw["mcp_gateway.py + mcp_tools.py + mcp_domains/*<br/>(无状态 Streamable HTTP MCP 网关 · 93 个全站工具)"]
     ExtMgr["extensions.py (ExtensionManager)<br/>(JSON 声明式扩展清单 + Python 插件沙箱)"]
     WfEngine["workflows.py + workflow_engine/*<br/>(ui_schema 引擎 / 加载器注册表 / Graph Mutator / 分区与H3适配)"]
     StudioEngine["creative_studio.py + studio_engine/*<br/>(蓝图模板注册表 / 拆镜 / 全自动多页 comic_plan & comic_runs / 嵌字 / CBZ)"]
@@ -57,7 +57,7 @@ flowchart TD
 | 层级 | 模块路径 | 核心职责 |
 | :--- | :--- | :--- |
 | **后端入口与路由** | `backend/main.py`、`backend/routers/` | `main.py` 聚焦生命周期、鉴权与状态容器；11 个领域路由拆分为 `auth_settings.py`、`extensions_routes.py`、`oauth_routes.py`、`runtime_routes.py`、`llm_routes.py`、`models_routes.py`、`tasks_workflows_routes.py`、`gallery_routes.py`、`manga_routes.py`、`comic_routes.py`、`openai_compat.py` |
-| **MCP 网关与工具集** | `backend/mcp_gateway.py`、`backend/mcp_tools.py`、`backend/civitai_publish.py`、`backend/huggingface.py` | 无状态 Streamable HTTP MCP 服务端（`/mcp`、`/api/mcp`，共用 `ds-...` API 密钥鉴权），通过 `httpx.ASGITransport` 进程内转发复用全部 REST 校验与插件钩子，暴露 29 个类型化工具（含 Civitai 全类型拉取/图片发帖与 HuggingFace Hub 检索/拉取/Commit+LFS 受控上传） |
+| **MCP 网关与领域工具包** | `backend/mcp_gateway.py`、`backend/mcp_tools.py`、`backend/mcp_domains/`、`backend/civitai_publish.py`、`backend/huggingface.py` | 无状态 Streamable HTTP MCP 服务端（`/mcp`、`/api/mcp`，共用 `ds-...` API 密钥鉴权），仅在 `has_mcp_sdk()` 为真时按需导入领域注册器，通过 `httpx.ASGITransport` 进程内转发复用全部 REST 校验与插件钩子，暴露覆盖全站八大业务域的 93 个类型化工具（含双运行时/多账号并发抢 GPU/CU 账本、LLM 对话、工作流 `ui_schema`、模型库/下载/GPU 同步、Civitai/HF 拉取发帖上传、图库/项目/视频处理、漫画书架、四阶段工坊/多页漫画与 `list_extensions`/`reload_extensions`） |
 | **插件与扩展中心** | `backend/extensions.py` | `ExtensionManager` 与 `ExtensionContext`：扫描 `extensions/*.json`、`data/extensions/*.json` 与 `plugins/*.py`、`data/plugins/*.py`，提供故障隔离、注册回滚与热重载 |
 | **工作流编译引擎** | `backend/workflows.py`、`backend/workflow_engine/` | `schema.py`（`ui_schema` 推导与参数注入）、`registry.py`（加载器节点映射与 `WorkflowMutator`）、`ui_converter.py`、`regional.py`、`h3_video.py`、`seedvr2.py`、`node_adapters.py`、`builtins.py` |
 | **创作工坊引擎** | `backend/creative_studio.py`、`backend/studio_engine/` | `blueprints.py`（动态流水线蓝图与拼版版式注册表）、`storyboard.py`（0-CU 本地结构化与 LLM 拆镜）、`comic_plan.py`（全自动多页分话分页与镜头规划）、`comic_runs.py`（多页漫画持久化队列编排、乐观锁修订与自动上架）、`compositor.py`（半色调网点滤镜与气泡嵌字）、`exporters.py`（`ComicInfo.xml` 标准 `.cbz` 与条漫长图） |

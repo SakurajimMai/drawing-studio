@@ -34,6 +34,7 @@ function ensureLlmDemoState(state, clone) {
       account_id: '',
       gpu_strategy: 'single',
       fallback_gpus: ['L4', 'A100', 'H100', 'G4'],
+      race_targets: [],
       min_vram_gb: 24,
       auto_retry: false,
       max_retries: 20,
@@ -76,6 +77,61 @@ const DEMO_LLM_PRESETS = [
   { id: 'huihui-qwen3.8-27b-ud-q4-k-xl', group: 'qwen3.8-gguf', engine: 'llama_cpp', label: 'Qwen3.8-27B 无审核 · Huihui UD-Q4_K_XL（推荐 L4）', repo_id: 'huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF', filename: 'Huihui-Qwen3.8-27B-abliterated-UD-Q4_K_XL.gguf', mmproj_filename: 'mmproj-model-bf16.gguf', model_alias: 'qwen3.8-27b-uncensored', size_gb: 16.2, mmproj_gb: 0.87, recommended_gpu: 'L4', default_ctx_size: 32768, uncensored: true, notes: 'Demo 预设：16.2 GB 适配 24 GB L4' },
 ];
 
+function simulateDemoRaceOutcome(rawTargets, retryMax, defaultHighRam = false) {
+  if (!Array.isArray(rawTargets) || !rawTargets.length) {
+    throw new Error('race_targets 须为非空竞速账号目标列表');
+  }
+  const seen = new Set();
+  const normalized = rawTargets.map(item => {
+    const aid = String(item?.account_id || item?.colab_account || '').trim();
+    if (!aid) throw new Error('race_targets 每项必须显式指定 account_id');
+    if (seen.has(aid)) {
+      throw new Error('同一 Colab 账号不能并发开启多路竞速（易触发 429 限流），请在该账号条目内配置多个候选 GPU');
+    }
+    seen.add(aid);
+    const gpus = (Array.isArray(item?.gpus) && item.gpus.length ? item.gpus : [item?.gpu || 'G4'])
+      .map(g => String(g || '').trim().toUpperCase())
+      .filter(Boolean);
+    if (!gpus.length || gpus.includes('CPU')) {
+      throw new Error('多账号抢 GPU 竞速目标无效（禁止包含 CPU）');
+    }
+    return {
+      account_id: aid,
+      gpu: gpus[0],
+      gpus,
+      high_ram: item?.high_ram !== undefined ? Boolean(item.high_ram) : Boolean(defaultHighRam),
+    };
+  });
+  const winIdx = normalized.length > 1 ? 1 : 0;
+  const winner = normalized[winIdx];
+  const raceStatus = normalized.map((t, idx) =>
+    idx === winIdx
+      ? {
+          account_id: t.account_id,
+          gpus: t.gpus,
+          high_ram: t.high_ram,
+          current_target_gpu: t.gpu,
+          state: 'won',
+          attempt: 0,
+          retry_max: retryMax,
+          next_retry_at: null,
+          message: `[${t.account_id}] 成功抢到 ${t.gpu}，已接管启动`,
+        }
+      : {
+          account_id: t.account_id,
+          gpus: t.gpus,
+          high_ram: t.high_ram,
+          current_target_gpu: t.gpu,
+          state: 'cancelled',
+          attempt: 0,
+          retry_max: retryMax,
+          next_retry_at: null,
+          message: `[${t.account_id}] 账号 ${winner.account_id} 已抢到 ${winner.gpu}，自动终止本路抢卡`,
+        },
+  );
+  return { normalized, winner, raceStatus };
+}
+
 export function registerCoreDemoRoutes(router) {
   router.register('ANY', '/api/auth/login', () => ({ ok: true }));
   router.register('POST', '/api/auth/logout', () => ({ ok: true }));
@@ -84,6 +140,42 @@ export function registerCoreDemoRoutes(router) {
   router.register('GET', '/api/runtime', ({ state, clone }) => {
     if (state.runtime.state === 'ready') state.runtime.uptime = (state.runtime.uptime || 0) + 1;
     return clone(state.runtime);
+  });
+  router.register('GET', '/api/runtime/accounts', ({ state, clone }) => {
+    ensureLlmDemoState(state, clone);
+    const activeId = state.settings.active_colab_account || 'default';
+    const rawList = Array.isArray(state.settings.colab_accounts) ? state.settings.colab_accounts : [];
+    const accounts = rawList.map(acc => ({
+      id: acc.id,
+      label: acc.label || acc.id,
+      configured: Boolean(acc.configured),
+      active: acc.id === activeId,
+    }));
+    return {
+      active_colab_account: activeId,
+      configured_count: accounts.filter(a => a.configured).length,
+      accounts,
+      runtimes: {
+        image: {
+          state: state.runtime.state || 'off',
+          account_id: state.runtime.colab_account || activeId,
+          gpu: state.runtime.actual_gpu || state.runtime.gpu,
+          gpu_strategy: state.runtime.gpu_strategy || 'single',
+          winning_account: state.runtime.winning_account || null,
+          winning_gpu: state.runtime.winning_gpu || null,
+          racing_accounts: [],
+        },
+        llm: {
+          state: state.llmRuntime.state || 'off',
+          account_id: state.llmRuntime.colab_account || activeId,
+          gpu: state.llmRuntime.actual_gpu || state.llmRuntime.gpu,
+          gpu_strategy: state.llmRuntime.gpu_strategy || 'single',
+          winning_account: state.llmRuntime.winning_account || null,
+          winning_gpu: state.llmRuntime.winning_gpu || null,
+          racing_accounts: [],
+        },
+      },
+    };
   });
   router.register('ANY', '/api/runtime/gpus', ({ state, clone }) => clone(state.gpus));
   router.register('ANY', '/api/runtime/logs', ({ state, clone }) => clone(state.runtime.logs));
@@ -96,16 +188,54 @@ export function registerCoreDemoRoutes(router) {
         state: 'off',
         memory_used: 0,
         queue_count: 0,
+        race_status: null,
+        winning_account: null,
+        winning_gpu: null,
         logs: [...state.runtime.logs, { time: nowSec, message: '[Demo] Runtime stopped cleanly' }],
       };
     } else if (['start', 'restart', 'reset', 'recover'].includes(action)) {
-      const nextGpu = body.gpu || state.runtime.gpu || 'G4';
+      if (action === 'reset') {
+        state.runtime = {
+          ...state.runtime,
+          state: 'off',
+          memory_used: 0,
+          queue_count: 0,
+          race_status: null,
+          winning_account: null,
+          winning_gpu: null,
+          logs: [...state.runtime.logs, { time: nowSec, message: '[Demo] Runtime reset cleanly' }],
+        };
+        return clone(state.runtime);
+      }
+      const strategy = body.gpu_strategy || 'single';
+      const retryMax = body.auto_retry ? Number(body.max_retries || 20) : 0;
+      const defaultHr = body.high_ram !== undefined ? Boolean(body.high_ram) : Boolean(state.settings.high_ram);
+      let nextGpu = body.gpu || state.runtime.gpu || 'G4';
+      let nextAccount = body.account_id || state.settings.active_colab_account || 'default';
+      let nextHighRam = defaultHr;
+      let candidateGpus = Array.isArray(body.fallback_gpus) && body.fallback_gpus.length ? body.fallback_gpus : [nextGpu];
+      let raceTargets = null;
+      let raceStatus = null;
+      let winningAccount = null;
+      let winningGpu = null;
+      let logLine = '';
+
+      if (strategy === 'race') {
+        const sim = simulateDemoRaceOutcome(body.race_targets, retryMax, defaultHr);
+        raceTargets = sim.normalized;
+        raceStatus = sim.raceStatus;
+        nextAccount = sim.winner.account_id;
+        nextGpu = sim.winner.gpu;
+        nextHighRam = sim.winner.high_ram;
+        winningAccount = sim.winner.account_id;
+        winningGpu = sim.winner.gpu;
+        candidateGpus = Array.from(new Set(sim.normalized.flatMap(t => t.gpus)));
+        logLine = `[Demo] 多账号并发抢卡命中：${winningAccount} 率先抢到 ${winningGpu}，其余分支已自动终止`;
+      } else {
+        state.settings = { ...state.settings, active_colab_account: nextAccount, high_ram: nextHighRam };
+      }
       const gpuMeta = state.gpus.gpus.find(g => g.id === nextGpu);
-      const memGb = gpuMeta?.memory || 96;
-      const candidateGpus = Array.isArray(body.fallback_gpus) && body.fallback_gpus.length ? body.fallback_gpus : [nextGpu];
-      const nextAccount = body.account_id || state.settings.active_colab_account || 'default';
-      const nextHighRam = body.high_ram !== undefined ? Boolean(body.high_ram) : Boolean(state.settings.high_ram);
-      state.settings = { ...state.settings, active_colab_account: nextAccount, high_ram: nextHighRam };
+      const memGb = nextGpu === 'A100' && nextHighRam ? 80 : (gpuMeta?.memory || 96);
       state.runtime = {
         ...state.runtime,
         state: 'ready',
@@ -114,12 +244,16 @@ export function registerCoreDemoRoutes(router) {
         mode: body.mode || state.runtime.mode || 'temporary',
         high_ram: nextHighRam,
         colab_account: nextAccount,
-        active_colab_account: nextAccount,
-        gpu_strategy: body.gpu_strategy || 'single',
+        active_colab_account: state.settings.active_colab_account || nextAccount,
+        gpu_strategy: strategy,
         candidate_gpus: candidateGpus,
+        race_targets: raceTargets,
+        race_status: raceStatus,
+        winning_account: winningAccount,
+        winning_gpu: winningGpu,
         min_vram_gb: Number(body.min_vram_gb) || 0,
         retry_attempt: 0,
-        retry_max: body.auto_retry ? Number(body.max_retries || 20) : 0,
+        retry_max: retryMax,
         retry_interval: Number(body.retry_interval || 30),
         next_retry_at: null,
         current_target_gpu: nextGpu,
@@ -127,7 +261,13 @@ export function registerCoreDemoRoutes(router) {
         memory_total: memGb * 1073741824,
         uptime: action === 'start' ? 12 : state.runtime.uptime || 120,
         error: '',
-        logs: [...state.runtime.logs, { time: nowSec, message: `[Demo] Runtime ${action} (${body.gpu_strategy || 'single'}) -> ${gpuMeta?.name || nextGpu} ready` }],
+        logs: [
+          ...state.runtime.logs,
+          {
+            time: nowSec,
+            message: logLine || `[Demo] Runtime ${action} (${strategy}) -> ${gpuMeta?.name || nextGpu} ready`,
+          },
+        ],
       };
     }
     return clone(state.runtime);
@@ -175,24 +315,59 @@ export function registerCoreDemoRoutes(router) {
         state: 'off',
         memory_used: 0,
         rate_hourly: 0,
+        race_status: null,
+        winning_account: null,
+        winning_gpu: null,
         logs: [...state.llmRuntime.logs, { time: nowSec, state: 'off', message: `[Demo] LLM ${action}` }],
       };
     } else {
       state.llmConfig = { ...state.llmConfig, ...body };
       delete state.llmConfig.hf_token;
+      const strategy = state.llmConfig.gpu_strategy || 'single';
+      const retryMax = state.llmConfig.auto_retry ? Number(state.llmConfig.max_retries || 20) : 0;
+      let chosenGpu = state.llmConfig.gpu || 'L4';
+      let chosenAccount = state.llmConfig.account_id || state.settings.active_colab_account || 'default';
+      let raceTargets = null;
+      let raceStatus = null;
+      let winningAccount = null;
+      let winningGpu = null;
+      let raceMsg = '';
+      if (strategy === 'race') {
+        const sim = simulateDemoRaceOutcome(
+          body.race_targets || state.llmConfig.race_targets,
+          retryMax,
+          Boolean(state.llmConfig.high_ram),
+        );
+        raceTargets = sim.normalized;
+        raceStatus = sim.raceStatus;
+        chosenGpu = sim.winner.gpu;
+        chosenAccount = sim.winner.account_id;
+        winningAccount = sim.winner.account_id;
+        winningGpu = sim.winner.gpu;
+        state.llmConfig.race_targets = raceTargets;
+        raceMsg = `[Demo] 大模型多账号并发抢卡命中：${winningAccount} 抢到 ${winningGpu}，其余分支已自动取消`;
+      }
+      const gpuMeta = state.gpus.gpus.find(g => g.id === chosenGpu);
+      const memGb = gpuMeta?.memory || 24;
       state.llmRuntime = {
         ...state.llmRuntime,
         state: 'ready',
-        gpu: state.llmConfig.gpu || 'L4',
-        actual_gpu: `NVIDIA ${state.llmConfig.gpu || 'L4'}`,
+        gpu: chosenGpu,
+        actual_gpu: `NVIDIA ${chosenGpu}`,
+        colab_account: chosenAccount,
+        gpu_strategy: strategy,
+        race_targets: raceTargets,
+        race_status: raceStatus,
+        winning_account: winningAccount,
+        winning_gpu: winningGpu,
         model_alias: state.llmConfig.model_alias || 'qwen3.8-27b-uncensored',
-        memory_used: Math.round(19.8 * 1073741824),
-        memory_total: 24 * 1073741824,
+        memory_used: Math.round(Math.min(memGb * 0.82, 19.8) * 1073741824),
+        memory_total: memGb * 1073741824,
         uptime: 18,
         rate_hourly: 4.82,
         session_cu_used: 0.02,
         config: clone(state.llmConfig),
-        logs: [...state.llmRuntime.logs, { time: nowSec, state: 'ready', message: `[Demo] LLM ${action} ready` }],
+        logs: [...state.llmRuntime.logs, { time: nowSec, state: 'ready', message: raceMsg || `[Demo] LLM ${action} ready` }],
       };
     }
     return clone(state.llmRuntime);

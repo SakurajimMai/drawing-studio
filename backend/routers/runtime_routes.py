@@ -183,13 +183,130 @@ async def _query_runtime_gpus(rt, account_id: str | None = None):
 async def runtime_status():
     m = get_main()
     state = await m.runtime.status()
+    cfg = m.settings() if callable(getattr(m, 'settings', None)) else {}
     state['queue_count'] = (
         m.db.active_task_count()
         if hasattr(m.db, 'active_task_count')
         else len([t for t in m.db.list('tasks') if t['status'] in {'queued', 'running'}])
     )
+    state.setdefault('idle_minutes', (cfg or {}).get('idle_minutes', 60))
+    state.setdefault(
+        'account_id',
+        state.get('colab_account') or state.get('active_colab_account') or (cfg or {}).get('active_colab_account') or 'default',
+    )
     state['comfy_url'] = '/comfy/' if state.get('state') == 'ready' else None
     return state
+
+
+@router.get('/api/runtime/accounts')
+async def list_runtime_accounts():
+    """Return sanitized Colab account slots (no email or host path_hint) and live runtime occupancy."""
+    from ..runtime import normalize_colab_account_id
+    m = get_main()
+    cfg = m.settings() if callable(getattr(m, 'settings', None)) else {}
+    raw_active = (cfg or {}).get('active_colab_account') or 'default'
+    try:
+        active_id = normalize_colab_account_id(raw_active)
+    except ValueError:
+        active_id = 'default'
+
+    if m.runtime is not None and getattr(m.runtime, 'oauth', None) is not None and m.drive is not None:
+        raw_accounts = m._oauth_manager().colab_accounts()
+        active_id = m.runtime.oauth.active_account_id
+    else:
+        oauth_obj = getattr(m.runtime, 'oauth', None) or getattr(m.llm_runtime, 'oauth', None)
+        meta_by_id: dict[str, dict] = {}
+        for item in ((cfg or {}).get('colab_accounts') or []):
+            if isinstance(item, dict) and item.get('id'):
+                try:
+                    aid = normalize_colab_account_id(item['id'])
+                except ValueError:
+                    continue
+                meta_by_id[aid] = item
+        if oauth_obj is not None and hasattr(oauth_obj, 'list_colab_account_ids'):
+            ids = list(oauth_obj.list_colab_account_ids())
+        else:
+            ids = ['default', *[k for k in meta_by_id if k != 'default']]
+        for k in meta_by_id:
+            if k not in ids:
+                ids.append(k)
+        if active_id not in ids:
+            ids.append(active_id)
+        raw_accounts = []
+        for aid in ids:
+            meta = meta_by_id.get(aid) or {}
+            if 'configured' in meta:
+                is_cfg = bool(meta.get('configured'))
+            elif oauth_obj is not None and hasattr(oauth_obj, 'path_for'):
+                is_cfg = oauth_obj.path_for(aid).is_file()
+            else:
+                is_cfg = False
+            raw_accounts.append({
+                'id': aid,
+                'label': meta.get('label') or ('主账号' if aid == 'default' else aid),
+                'configured': is_cfg,
+                'active': aid == active_id,
+            })
+
+    sanitized_accounts = [
+        {
+            'id': str(acc['id']),
+            'label': str(acc.get('label') or ('主账号' if acc['id'] == 'default' else acc['id'])),
+            'configured': bool(acc.get('configured')),
+            'active': bool(acc.get('active')),
+        }
+        for acc in (raw_accounts or [])
+        if isinstance(acc, dict) and acc.get('id')
+    ]
+
+    img_h = getattr(m.runtime, 'handle', None) if m.runtime is not None else {}
+    if not isinstance(img_h, dict):
+        img_h = {}
+    llm_rt = m.llm_runtime
+    llm_h = getattr(llm_rt, 'handle', None) if llm_rt is not None else {}
+    if not isinstance(llm_h, dict):
+        llm_h = {}
+    llm_cfg_acc = ''
+    if llm_rt is not None and hasattr(llm_rt, 'get_config'):
+        try:
+            llm_cfg_acc = str((llm_rt.get_config() or {}).get('account_id') or '')
+        except Exception:
+            llm_cfg_acc = ''
+
+    def _racing_ids(h: dict) -> list[str]:
+        if h.get('gpu_strategy') != 'race' or h.get('state') not in {'allocating', 'waiting_for_capacity'}:
+            return []
+        return [
+            str(t.get('account_id'))
+            for t in (h.get('race_targets') or [])
+            if isinstance(t, dict) and t.get('account_id')
+        ]
+
+    return {
+        'active_colab_account': active_id,
+        'configured_count': sum(1 for a in sanitized_accounts if a['configured']),
+        'accounts': sanitized_accounts,
+        'runtimes': {
+            'image': {
+                'state': img_h.get('state') or 'off',
+                'account_id': img_h.get('colab_account') or active_id,
+                'gpu': img_h.get('actual_gpu') or img_h.get('gpu'),
+                'gpu_strategy': img_h.get('gpu_strategy') or 'single',
+                'winning_account': img_h.get('winning_account'),
+                'winning_gpu': img_h.get('winning_gpu'),
+                'racing_accounts': _racing_ids(img_h),
+            },
+            'llm': {
+                'state': llm_h.get('state') or 'off',
+                'account_id': llm_h.get('colab_account') or llm_cfg_acc or active_id,
+                'gpu': llm_h.get('actual_gpu') or llm_h.get('gpu'),
+                'gpu_strategy': llm_h.get('gpu_strategy') or 'single',
+                'winning_account': llm_h.get('winning_account'),
+                'winning_gpu': llm_h.get('winning_gpu'),
+                'racing_accounts': _racing_ids(llm_h),
+            },
+        },
+    }
 
 
 @router.get('/api/runtime/gpus')
@@ -222,6 +339,7 @@ async def start_runtime(request: Request):
     policy_kwargs = {
         'gpu_strategy': body.get('gpu_strategy', 'single'),
         'fallback_gpus': body.get('fallback_gpus'),
+        'race_targets': body.get('race_targets'),
         'min_vram_gb': body.get('min_vram_gb', 0),
         'auto_retry': body.get('auto_retry'),
         'max_retries': body.get('max_retries'),
@@ -235,12 +353,13 @@ async def start_runtime(request: Request):
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from None
     settings_patch = {}
-    if account_id is not None and account_id != (cfg.get('active_colab_account') or 'default'):
+    is_race = str(policy_kwargs['gpu_strategy'] or '').strip().lower() == 'race'
+    if not is_race and account_id is not None and account_id != (cfg.get('active_colab_account') or 'default'):
         settings_patch['active_colab_account'] = account_id
         m.runtime._quota = None
         m.runtime._quota_checked = 0.0
     primary_upper = str(gpu or '').strip().upper()
-    can_persist_high_ram = policy_kwargs['gpu_strategy'] == 'fallback' or primary_upper not in HIGH_RAM_FIXED_GPUS
+    can_persist_high_ram = policy_kwargs['gpu_strategy'] in {'fallback', 'race'} or primary_upper not in HIGH_RAM_FIXED_GPUS
     if high_ram is not None and can_persist_high_ram and bool(cfg.get('high_ram')) != high_ram:
         settings_patch['high_ram'] = high_ram
     if settings_patch:

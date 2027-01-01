@@ -169,12 +169,15 @@ export default function AgentAccess({ title, available, setNotice }) {
       {mode === 'mcp' ? (
         <>
           <div className="row between wrap agent-endpoint">
-            <div><small className="muted">Streamable HTTP</small><code>{endpoint}</code></div>
+            <div><small className="muted">Streamable HTTP（93 个全站业务工具）</small><code>{endpoint}</code></div>
             <Button className="mini-btn" onClick={() => copy(endpoint, 'endpoint')}>
               {copied === 'endpoint' ? <Check size={14} /> : <Copy size={14} />}
               {copied === 'endpoint' ? '已复制' : '复制地址'}
             </Button>
           </div>
+          <small className="muted">
+            覆盖绘图/LLM 双运行时（支持多账号并发抢 GPU 抢到即停）、CU 账本、LLM 对话、工作流 ui_schema、任务队列、模型库/Civitai/HF、图库/视频拼接、漫画书架、四阶段创作工坊与扩展热重载。
+          </small>
           <div className="row between wrap">
             <select aria-label="MCP 客户端" value={format} onChange={e => { setFormat(e.target.value); flash(''); }}>
               {Object.entries(MCP_FORMATS).map(([key, [label]]) => <option key={key} value={key}>{label}</option>)}

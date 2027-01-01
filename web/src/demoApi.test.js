@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { demoApi, resetDemoState } from './demoApi.js';
+import {
+  buildDefaultRaceTargets,
+  ensureValidRaceTargets,
+  formatRaceLegBadge,
+} from './machineState.js';
 
 test('demoApi exposes all 39 public/builtin workflows and fetches details', async () => {
   resetDemoState('/');
@@ -252,5 +257,88 @@ test('demoApi supports shared client upload, 1-click auto/loopback/device start,
 
   const expiredPoll = await demoApi('/api/oauth/flows/non-existent-flow');
   assert.equal(expiredPoll.status, 'expired');
+  resetDemoState('/');
+});
+
+test('demoApi and machineState support multi-account GPU race orchestration and sanitized account discovery', async () => {
+  resetDemoState('/');
+
+  const accInfo = await demoApi('/api/runtime/accounts');
+  assert.ok(accInfo.configured_count >= 2);
+  assert.equal(accInfo.accounts.some(a => 'account_email' in a || 'path_hint' in a), false);
+
+  const defaults = buildDefaultRaceTargets(accInfo.accounts, { preferredGpus: ['A100', 'G4'], defaultHighRam: true });
+  assert.equal(defaults.length, 2);
+  assert.equal(defaults[0].gpu, 'A100');
+  assert.equal(defaults[0].high_ram, true);
+  assert.equal(defaults[1].gpu, 'G4');
+  assert.equal(defaults[1].high_ram, false);
+
+  const deduped = ensureValidRaceTargets(
+    [
+      { account_id: 'default', gpu: 'A100', high_ram: true },
+      { account_id: 'default', gpu: 'G4' },
+    ],
+    accInfo.accounts,
+  );
+  assert.equal(deduped.length, 2);
+  assert.notEqual(deduped[0].account_id, deduped[1].account_id);
+
+  assert.equal(formatRaceLegBadge({ state: 'won' }).badgeText, '已抢到并接管 ✓');
+  assert.match(
+    formatRaceLegBadge({ state: 'waiting_for_capacity', attempt: 1, retry_max: 20, next_retry_at: 120 }, 105).badgeText,
+    /排队重试中 \(2\/21\) · 15s/,
+  );
+
+  await demoApi('/api/runtime/stop', { method: 'POST' });
+
+  await assert.rejects(
+    demoApi('/api/runtime/start', {
+      method: 'POST',
+      body: JSON.stringify({
+        gpu_strategy: 'race',
+        race_targets: [
+          { account_id: 'default', gpu: 'A100' },
+          { account_id: 'default', gpu: 'G4' },
+        ],
+      }),
+    }),
+    /同一 Colab 账号/,
+  );
+
+  const raced = await demoApi('/api/runtime/start', {
+    method: 'POST',
+    body: JSON.stringify({
+      gpu_strategy: 'race',
+      race_targets: [
+        { account_id: 'default', gpu: 'A100', high_ram: true },
+        { account_id: 'account2', gpu: 'G4' },
+      ],
+      auto_retry: true,
+      max_retries: 25,
+      retry_interval: 20,
+    }),
+  });
+  assert.equal(raced.state, 'ready');
+  assert.equal(raced.gpu_strategy, 'race');
+  assert.equal(raced.winning_account, 'account2');
+  assert.equal(raced.winning_gpu, 'G4');
+  assert.equal(raced.colab_account, 'account2');
+  assert.equal(raced.race_status.length, 2);
+
+  const llmRaced = await demoApi('/api/llm/runtime/start', {
+    method: 'POST',
+    body: JSON.stringify({
+      gpu_strategy: 'race',
+      race_targets: [
+        { account_id: 'default', gpu: 'L4' },
+        { account_id: 'account2', gpu: 'A100' },
+      ],
+      auto_retry: true,
+    }),
+  });
+  assert.equal(llmRaced.state, 'ready');
+  assert.equal(llmRaced.winning_account, 'account2');
+  assert.equal(llmRaced.winning_gpu, 'A100');
   resetDemoState('/');
 });

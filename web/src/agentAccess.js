@@ -34,9 +34,10 @@ export function buildMcpConfig(origin, format, token) {
 export function buildAgentGuide(origin, token) {
   return [
     'Drawing Studio Base URL: ' + origin,
-    'MCP (Streamable HTTP): ' + origin + '/mcp',
-    'OpenAI Base URL (/v1): ' + origin + '/v1',
-    'Native Tasks API: POST ' + origin + '/api/tasks',
+    'MCP (Streamable HTTP · 93 typed tools across all 8 studio domains, incl. multi-account GPU race): ' + origin + '/mcp',
+    'OpenAI Base URL (/v1 · LLM Chat/Responses & Image Generation): ' + origin + '/v1',
+    'Native Tasks & Workflows API: POST ' + origin + '/api/tasks | GET ' + origin + '/api/workflows',
+    'Gallery, Manga & Creative Studio API: GET ' + origin + '/api/gallery | GET ' + origin + '/api/manga | POST ' + origin + '/api/studio/comics',
     'Civitai Pull & Post API: POST ' + origin + '/api/civitai/pull | POST ' + origin + '/api/civitai/posts',
     'HuggingFace Pull & Upload API: POST ' + origin + '/api/huggingface/pull | POST ' + origin + '/api/huggingface/upload',
     'Auth Header: Authorization: Bearer ' + (token || KEY_PLACEHOLDER),

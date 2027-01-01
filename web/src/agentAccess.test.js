@@ -16,7 +16,9 @@ test('agent and MCP config use the existing Bearer key and origin, with separate
   const toml = buildMcpConfig(origin, 'codex', key);
   assert.match(toml, /bearer_token_env_var = "DRAWING_API_KEY"/);
   assert.equal(toml.includes(key), false);
-  assert.ok(buildAgentGuide(origin, key).includes(origin + '/mcp'));
+  const guide = buildAgentGuide(origin, key);
+  assert.ok(guide.includes(origin + '/mcp'));
+  assert.ok(guide.includes('93 typed tools'));
   assert.ok(buildMcpConfig(origin, 'json', '').includes('ds-your-api-key'));
 });
 

@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, Response
 
 from ..civitai import read_json_dict
 from ..gallery import normalize_project_name, record_project
+from ..huggingface import coded_error
 from . import get_main
 
 router = APIRouter()
@@ -194,7 +195,9 @@ async def gallery_batch(request: Request):
                 continue
         return {'ok': True, 'project': target_project}
     if action == 'delete' and body.get('confirm_manga') is not True:
-        _guard_book_pages(ids)
+        guard_resp = _guard_book_pages(ids)
+        if guard_resp is not None:
+            return guard_resp
     for image_id in ids:
         if action == 'delete':
             await delete_image(image_id, confirm_manga=True)
@@ -380,13 +383,16 @@ def _guard_book_pages(ids):
     books = _collect_delete_impact_books(ids)
     if books:
         affected = [f"《{b['title']}》{'、'.join(b['slots'])}" for b in books]
-        raise HTTPException(409, '删除会造成以下刊物缺页：\n' + '\n'.join(affected))
+        return coded_error(409, '删除会造成以下刊物缺页：\n' + '\n'.join(affected), 'manga_pages_protected')
+    return None
 
 
 @router.delete('/api/gallery/{image_id}')
 async def delete_image(image_id: str, confirm_manga: bool = False):
     if not confirm_manga:
-        _guard_book_pages([image_id])
+        guard_resp = _guard_book_pages([image_id])
+        if guard_resp is not None:
+            return guard_resp
     m = get_main()
     row = _require_gallery_row(image_id)
     if row.get('drive_file_id') and m.drive:

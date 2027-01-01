@@ -43,10 +43,126 @@ export function resolveColabAccounts(settings) {
 }
 
 export const HIGH_RAM_FIXED_GPUS = new Set(['L4', 'G4', 'H100', 'V5E1', 'V6E1']);
+export const RACE_GPU_CATALOG = ['G4', 'H100', 'A100', 'L4', 'V100', 'T4'];
 
 export function isHighRamToggleableGpu(gpu) {
   const upper = String(gpu || '').trim().toUpperCase();
   return !upper || !HIGH_RAM_FIXED_GPUS.has(upper);
+}
+
+export function resolveColabAccountLabel(colabAccounts, accountId) {
+  const aid = String(accountId || '').trim();
+  if (!aid) return '—';
+  const found = Array.isArray(colabAccounts) ? colabAccounts.find(a => a?.id === aid) : null;
+  if (found?.label) return found.label;
+  return aid === 'default' ? '主账号 (default)' : aid;
+}
+
+export function buildDefaultRaceTargets(
+  colabAccounts,
+  { preferredGpus = ['A100', 'G4'], defaultHighRam = false, allowedGpus = null } = {},
+) {
+  const configured = (Array.isArray(colabAccounts) ? colabAccounts : []).filter(a => a?.configured && a?.id);
+  const pool = (Array.isArray(allowedGpus) && allowedGpus.length ? allowedGpus : RACE_GPU_CATALOG)
+    .map(g => String(g || '').trim().toUpperCase())
+    .filter(g => g && g !== 'CPU');
+  const pickGpu = idx => {
+    const pref = String(preferredGpus[idx] || '').trim().toUpperCase();
+    if (pref && pool.includes(pref)) return pref;
+    return pool[idx % Math.max(1, pool.length)] || 'G4';
+  };
+  return configured.slice(0, 2).map((acc, idx) => {
+    const gpu = pickGpu(idx);
+    return {
+      account_id: acc.id,
+      gpu,
+      high_ram: isHighRamToggleableGpu(gpu) ? Boolean(defaultHighRam) : false,
+    };
+  });
+}
+
+export function ensureValidRaceTargets(
+  currentTargets,
+  colabAccounts,
+  { preferredGpus = ['A100', 'G4'], defaultHighRam = false, allowedGpus = null } = {},
+) {
+  const configured = (Array.isArray(colabAccounts) ? colabAccounts : []).filter(a => a?.configured && a?.id);
+  const configuredIds = new Set(configured.map(a => a.id));
+  const pool = (Array.isArray(allowedGpus) && allowedGpus.length ? allowedGpus : RACE_GPU_CATALOG)
+    .map(g => String(g || '').trim().toUpperCase())
+    .filter(g => g && g !== 'CPU');
+  const fallbackPool = pool.length ? pool : RACE_GPU_CATALOG;
+
+  const cleaned = [];
+  const usedAccounts = new Set();
+  for (const item of Array.isArray(currentTargets) ? currentTargets : []) {
+    const aid = String(item?.account_id || '').trim();
+    if (!aid || !configuredIds.has(aid) || usedAccounts.has(aid)) continue;
+    usedAccounts.add(aid);
+    const rawGpu = String(item?.gpu || (Array.isArray(item?.gpus) ? item.gpus[0] : '') || '')
+      .trim()
+      .toUpperCase();
+    const gpu = rawGpu && fallbackPool.includes(rawGpu) ? rawGpu : fallbackPool[0];
+    cleaned.push({
+      account_id: aid,
+      gpu,
+      high_ram: isHighRamToggleableGpu(gpu) ? Boolean(item?.high_ram ?? defaultHighRam) : false,
+    });
+  }
+
+  for (const acc of configured) {
+    if (cleaned.length >= 2) break;
+    if (usedAccounts.has(acc.id)) continue;
+    usedAccounts.add(acc.id);
+    const pref = String(preferredGpus[cleaned.length] || '').trim().toUpperCase();
+    const gpu = pref && fallbackPool.includes(pref)
+      ? pref
+      : (fallbackPool[cleaned.length % fallbackPool.length] || 'G4');
+    cleaned.push({
+      account_id: acc.id,
+      gpu,
+      high_ram: isHighRamToggleableGpu(gpu) ? Boolean(defaultHighRam) : false,
+    });
+  }
+  return cleaned;
+}
+
+export function formatRaceLegBadge(leg, nowSec = 0, fallbackRetryMax = 0) {
+  const st = String(leg?.state || 'allocating');
+  const totalRounds = Math.max(1, Number(leg?.retry_max ?? fallbackRetryMax ?? 0) + 1);
+  const roundNum = Math.min(totalRounds, Math.max(1, Number(leg?.attempt || 0) + 1));
+  const remainSec = leg?.next_retry_at && nowSec > 0
+    ? Math.max(0, Math.ceil(Number(leg.next_retry_at) - nowSec))
+    : 0;
+  if (st === 'won') {
+    return { tone: 'ok', badgeText: '已抢到并接管 ✓', detailText: leg?.message || '' };
+  }
+  if (st === 'waiting_for_capacity') {
+    return {
+      tone: 'warn',
+      badgeText: `排队重试中 (${roundNum}/${totalRounds})${remainSec > 0 ? ` · ${remainSec}s` : ''}`,
+      detailText: leg?.message || '',
+    };
+  }
+  if (st === 'cancelled') {
+    return {
+      tone: 'muted',
+      badgeText: '已自动终止',
+      detailText: leg?.message || '其余分支已胜出，零多余计费',
+    };
+  }
+  if (st === 'failed') {
+    return {
+      tone: 'danger',
+      badgeText: '本路已停止',
+      detailText: leg?.message || '',
+    };
+  }
+  return {
+    tone: 'info',
+    badgeText: `并发探测中 (${roundNum}/${totalRounds})`,
+    detailText: leg?.message || '',
+  };
 }
 
 export function effectiveGpuVramGb(gpu, highRam = false, fallbackMemory = 0) {

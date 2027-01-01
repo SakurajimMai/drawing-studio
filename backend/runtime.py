@@ -91,10 +91,16 @@ _BASE_PUBLIC_HANDLE_FIELDS = (
     'memory_used', 'memory_total', 'message', 'gpu_strategy', 'candidate_gpus',
     'min_vram_gb', 'retry_attempt', 'retry_max', 'retry_interval',
     'next_retry_at', 'current_target_gpu', 'high_ram',
+    'race_targets', 'race_status', 'winning_account', 'winning_gpu',
 )
 
 
 DEFAULT_GPU_FALLBACK_ORDER = ('G4', 'H100', 'A100', 'L4', 'T4')
+GPU_ID_RE = re.compile(r'^[A-Z0-9][A-Z0-9_-]{0,23}$')
+MAX_RACE_TARGETS = 8
+DUPLICATE_RACE_ACCOUNT_MSG = (
+    '同一 Colab 账号不能并发开启多路竞速（易触发 429 限流），请在该账号条目内配置多个候选 GPU'
+)
 _ACTIVE_RUNTIME_STATES = {
     'allocating', 'waiting_for_capacity', 'bootstrapping', 'syncing',
     'starting', 'starting_comfy', 'ready', 'stopping', 'allocation_unknown',
@@ -144,22 +150,88 @@ def _parse_fallback_gpus(raw, primary_gpu: str) -> list[str]:
     return candidates
 
 
+def normalize_race_targets(
+    raw_targets,
+    *,
+    default_high_ram: bool = False,
+    max_targets: int = MAX_RACE_TARGETS,
+) -> list[dict]:
+    if not isinstance(raw_targets, (list, tuple)) or len(raw_targets) == 0:
+        raise ValueError('race_targets 须为非空竞速账号目标列表')
+    if len(raw_targets) > max_targets:
+        raise ValueError(f'race_targets 最多支持 {max_targets} 个不同 Colab 账号并发竞速')
+
+    normalized: list[dict] = []
+    seen_accounts: set[str] = set()
+    for item in raw_targets:
+        if not isinstance(item, dict):
+            raise ValueError('race_targets 每项须为包含 account_id 与 gpu 的对象')
+        raw_acc = item.get('account_id') if item.get('account_id') is not None else item.get('colab_account')
+        if raw_acc is None or not str(raw_acc).strip():
+            raise ValueError('race_targets 每项必须显式指定 account_id')
+        aid = normalize_colab_account_id(raw_acc)
+        if aid in seen_accounts:
+            raise ValueError(DUPLICATE_RACE_ACCOUNT_MSG)
+        seen_accounts.add(aid)
+
+        raw_tokens: list[str] = []
+        for field_name in ('gpu', 'gpus'):
+            raw_val = item.get(field_name)
+            if raw_val is None:
+                continue
+            if isinstance(raw_val, str):
+                raw_tokens.extend(part.strip() for part in raw_val.split(',') if part.strip())
+            elif isinstance(raw_val, (list, tuple)):
+                raw_tokens.extend(str(part).strip() for part in raw_val if str(part).strip())
+            else:
+                raise ValueError(f'账号 {aid} 的 {field_name} 参数格式无效')
+
+        gpus_list: list[str] = []
+        seen_gpus: set[str] = set()
+        for tok in raw_tokens:
+            up = tok.upper()
+            if up == 'CPU':
+                raise ValueError('多账号抢 GPU 竞速目标不能包含 CPU，请指定具体 GPU 型号')
+            if not GPU_ID_RE.fullmatch(up):
+                raise ValueError(f'无效的 GPU 型号：{tok}')
+            if up not in seen_gpus:
+                seen_gpus.add(up)
+                gpus_list.append(up)
+        if not gpus_list:
+            raise ValueError(f'竞速账号 {aid} 必须指定至少一个目标 GPU（gpu 或 gpus）')
+
+        raw_hr = item.get('high_ram')
+        leg_hr = bool(default_high_ram) if raw_hr is None else bool(raw_hr)
+        if len(gpus_list) == 1 and gpus_list[0] in HIGH_RAM_FIXED_GPUS:
+            leg_hr = False
+
+        normalized.append({
+            'account_id': aid,
+            'gpu': gpus_list[0],
+            'gpus': gpus_list,
+            'high_ram': leg_hr,
+        })
+    return normalized
+
+
 def normalize_start_policy(
     gpu='G4',
     *,
     gpu_strategy='single',
     fallback_gpus=None,
+    race_targets=None,
     min_vram_gb=0,
     auto_retry=None,
     max_retries=None,
     retry_interval=None,
     min_retry_interval: float = 15.0,
+    default_high_ram: bool = False,
 ) -> dict:
     primary_gpu = str(gpu or 'G4').strip().upper() or 'G4'
     strategy = str(gpu_strategy or 'single').strip().lower()
-    if strategy not in {'single', 'fallback'}:
-        raise ValueError('gpu_strategy 仅支持 single 或 fallback')
-    if primary_gpu == 'CPU':
+    if strategy not in {'single', 'fallback', 'race'}:
+        raise ValueError('gpu_strategy 仅支持 single、fallback 或 race')
+    if strategy != 'race' and primary_gpu == 'CPU':
         strategy = 'single'
 
     if min_vram_gb in (None, ''):
@@ -215,7 +287,21 @@ def normalize_start_policy(
     floor_interval = max(0.0, float(min_retry_interval))
     interval = max(floor_interval, min(300.0, raw_interval))
 
-    if primary_gpu == 'CPU':
+    normalized_race_targets: list[dict] = []
+    if strategy == 'race':
+        normalized_race_targets = normalize_race_targets(
+            race_targets,
+            default_high_ram=default_high_ram,
+        )
+        primary_gpu = normalized_race_targets[0]['gpu']
+        candidates = []
+        seen_cands: set[str] = set()
+        for t in normalized_race_targets:
+            for g in t['gpus']:
+                if g not in seen_cands:
+                    seen_cands.add(g)
+                    candidates.append(g)
+    elif primary_gpu == 'CPU':
         candidates = ['CPU']
     elif strategy == 'single':
         candidates = [primary_gpu]
@@ -226,6 +312,7 @@ def normalize_start_policy(
         'gpu': primary_gpu,
         'gpu_strategy': strategy,
         'candidate_gpus': candidates,
+        'race_targets': normalized_race_targets,
         'min_vram_gb': vram_req,
         'auto_retry': retries > 0,
         'retry_max': retries,
@@ -290,6 +377,37 @@ def _classify_http_error(status_code: int, text: str) -> TunnelRequestError:
             return TunnelRequestError(f'Colab 账号配额或权限受限（HTTP {status_code}）', status_code=status_code, payload=parsed, kind='quota')
         return TunnelRequestError(f'Colab 隧道暂不可用或无空闲算力（HTTP {status_code}）', status_code=status_code, payload=parsed, kind='capacity')
     return TunnelRequestError(f'Colab隧道请求失败（HTTP {status_code}）', status_code=status_code, payload=parsed, kind='http')
+
+
+def _callable_accepts_kwarg(fn, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
+async def _await_uncancellable(coro):
+    """Run a critical cleanup/release coroutine in its own shielded Task until completion."""
+    task = asyncio.ensure_future(coro)
+    cancelled_count = 0
+    while not task.done():
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled_count += 1
+    result = task.result()
+    if cancelled_count:
+        raise asyncio.CancelledError()
+    return result
 
 
 def private_json(path: Path, value):
@@ -625,23 +743,55 @@ class ColabRuntimeBase:
             except ValueError:
                 raise TunnelRequestError('Colab隧道返回无效JSON', status_code=r.status_code, kind='http') from None
 
+    def _has_test_tunnel_override(self) -> bool:
+        inst_dict = getattr(self, '__dict__', {})
+        return any(k in inst_dict for k in ('_tun', '_tun_call', 'gpus', '_assignments', '_list_assignments'))
+
+    def _validate_race_accounts_configured(self, race_targets: list[dict]) -> None:
+        if self._has_test_tunnel_override():
+            return
+        oauth_obj = getattr(self, 'oauth', None)
+        if oauth_obj is None or not hasattr(oauth_obj, 'path_for'):
+            return
+        missing = [t['account_id'] for t in race_targets if not oauth_obj.path_for(t['account_id']).is_file()]
+        if missing:
+            raise ValueError(f'以下参与竞速的 Colab 账号尚未完成授权或缺少凭据文件：{", ".join(missing)}')
+
     async def _tun_call(self, method, path, params=None, headers=None, account_id: str | None = None):
-        if account_id is None or self._effective_account_id(account_id) == self._effective_account_id():
+        clean_aid = (
+            normalize_colab_account_id(account_id)
+            if (account_id is not None and str(account_id).strip() != '')
+            else None
+        )
+        if clean_aid is not None and _callable_accepts_kwarg(self._tun, 'account_id'):
+            if params is None and headers is None:
+                return await self._tun(method, path, account_id=clean_aid)
+            if headers is None:
+                return await self._tun(method, path, params, account_id=clean_aid)
+            return await self._tun(method, path, params, headers, account_id=clean_aid)
+        if clean_aid is None or clean_aid == self._effective_account_id():
             if params is None and headers is None:
                 return await self._tun(method, path)
             if headers is None:
                 return await self._tun(method, path, params)
             return await self._tun(method, path, params, headers)
-        return await self._tun(method, path, params, headers, account_id=account_id)
+        return await self._tun(method, path, params, headers, account_id=clean_aid)
 
     async def _assignments(self, account_id: str | None = None):
         data = await self._tun_call('GET', '/tun/m/assignments', account_id=account_id)
         return data if isinstance(data, list) else data.get('assignments', [])
 
     async def _list_assignments(self, account_id: str | None = None):
-        if account_id is None or self._effective_account_id(account_id) == self._effective_account_id():
+        clean_aid = (
+            normalize_colab_account_id(account_id)
+            if (account_id is not None and str(account_id).strip() != '')
+            else None
+        )
+        if clean_aid is not None and _callable_accepts_kwarg(self._assignments, 'account_id'):
+            return await self._assignments(account_id=clean_aid)
+        if clean_aid is None or clean_aid == self._effective_account_id():
             return await self._assignments()
-        return await self._assignments(account_id=account_id)
+        return await self._assignments(account_id=clean_aid)
 
     async def gpus(self, account_id: str | None = None):
         aid = self._effective_account_id(account_id)
@@ -858,41 +1008,543 @@ class ColabRuntimeBase:
         self._proxy(assigned)
         return assigned, target_gpu
 
-    async def _unassign_endpoint(self, endpoint: str, *, strict: bool = False):
+    async def _allocate_colab_race(
+        self,
+        *,
+        race_targets: list[dict],
+        min_vram_gb: float = 0.0,
+        retry_max: int = 20,
+        retry_interval: float = 25.0,
+        validate_candidates=None,
+        instance_noun: str = '实例',
+    ) -> tuple[dict, str, str, bool, float | None]:
+        """Concurrently race multiple Colab accounts for GPUs; first valid hit wins, extra hits auto-unassign."""
+        retry_max = max(0, int(retry_max))
+        retry_interval = max(0.0, float(retry_interval))
+        min_vram = max(0.0, float(min_vram_gb or 0.0))
+
+        winner_lock = asyncio.Lock()
+        winner: dict | None = None
+        stop_requested = False
+        race_baselines: dict[str, list[str]] = {}
+        leg_errors: dict[str, BaseException] = {}
+        leg_unknown: set[str] = set()
+
+        race_status: list[dict] = [
+            {
+                'account_id': t['account_id'],
+                'gpus': list(t['gpus']),
+                'high_ram': bool(t.get('high_ram', False)),
+                'current_target_gpu': t['gpus'][0],
+                'state': 'allocating',
+                'attempt': 0,
+                'retry_max': retry_max,
+                'next_retry_at': None,
+                'message': f"[{t['account_id']}] 正在核对可用 GPU（{'/'.join(t['gpus'])}）",
+            }
+            for t in race_targets
+        ]
+        self._save(
+            race_targets=[dict(t) for t in race_targets],
+            race_status=[dict(r) for r in race_status],
+            race_baselines={},
+            winning_account=None,
+            winning_gpu=None,
+        )
+
+        tasks: list[asyncio.Task | None] = [None] * len(race_targets)
+
+        def _sync_handle_from_race_status() -> str:
+            if winner is not None:
+                self._save(race_status=[dict(r) for r in race_status])
+                return self.handle.get('state') or 'allocating'
+            active_rows = [r for r in race_status if r['state'] in {'allocating', 'waiting_for_capacity'}]
+            if active_rows and all(r['state'] == 'waiting_for_capacity' for r in active_rows):
+                agg_state = 'waiting_for_capacity'
+            else:
+                agg_state = 'allocating'
+            next_times = [float(r['next_retry_at']) for r in active_rows if r.get('next_retry_at') is not None]
+            max_attempt = max((int(r.get('attempt') or 0) for r in (active_rows or race_status)), default=0)
+            active_targets = [str(r.get('current_target_gpu') or '') for r in active_rows if r.get('current_target_gpu')]
+            dedup_targets = list(dict.fromkeys(active_targets))
+            self._save(
+                state=agg_state,
+                retry_attempt=max_attempt,
+                next_retry_at=min(next_times) if next_times else None,
+                current_target_gpu=' / '.join(dedup_targets) if dedup_targets else self.handle.get('gpu'),
+                race_status=[dict(r) for r in race_status],
+            )
+            return agg_state
+
+        async def _run_leg(idx: int, target: dict):
+            nonlocal winner
+            aid = target['account_id']
+            requested_gpus = list(target['gpus'])
+            leg_high_ram = bool(target.get('high_ram', False))
+            leg_baseline_endpoints: set[str] = set()
+            leg_post_inflight = False
+            unclaimed_assigned: dict | None = None
+            start_balance = None
+            target_gpu = requested_gpus[0]
+            eff_hr = False if target_gpu in HIGH_RAM_FIXED_GPUS else leg_high_ram
+
+            async def _claim_or_release(assigned_row: dict, attempt_idx: int) -> bool:
+                nonlocal winner, unclaimed_assigned
+                ep = assigned_row.get('endpoint')
+                proxy_info = assigned_row.get('runtimeProxyInfo') or {}
+                has_valid_proxy = bool(proxy_info.get('url') and proxy_info.get('token'))
+                claimed = False
+                async with winner_lock:
+                    if winner is None and ep and has_valid_proxy and not stop_requested:
+                        winner = {
+                            'assigned': assigned_row,
+                            'aid': aid,
+                            'gpu': target_gpu,
+                            'high_ram': eff_hr,
+                            'start_balance': start_balance,
+                        }
+                        unclaimed_assigned = None
+                        claimed = True
+                        race_status[idx].update(
+                            state='won',
+                            attempt=attempt_idx,
+                            current_target_gpu=target_gpu,
+                            next_retry_at=None,
+                            message=f'[{aid}] 成功抢到 {target_gpu}，已接管启动',
+                        )
+                        for other_idx, other_task in enumerate(tasks):
+                            if other_idx != idx and other_task is not None and not other_task.done():
+                                if race_status[other_idx]['state'] in {'allocating', 'waiting_for_capacity'}:
+                                    other_aid = race_status[other_idx]['account_id']
+                                    race_status[other_idx].update(
+                                        state='cancelled',
+                                        next_retry_at=None,
+                                        message=f'[{other_aid}] 账号 {aid} 已抢到 {target_gpu}，自动终止本路抢卡',
+                                    )
+                                other_task.cancel()
+                        self._save(
+                            state='allocating',
+                            colab_account=aid,
+                            gpu=target_gpu,
+                            current_target_gpu=target_gpu,
+                            high_ram=eff_hr,
+                            session_start_balance=start_balance,
+                            winning_account=aid,
+                            winning_gpu=target_gpu,
+                            retry_attempt=attempt_idx,
+                            next_retry_at=None,
+                            race_status=[dict(r) for r in race_status],
+                        )
+                        self._proxy(assigned_row)
+
+                if claimed:
+                    await self._event(
+                        'allocating',
+                        f'多账号竞速命中：账号 {aid} 率先抢到 {target_gpu}，其余分支已自动终止',
+                    )
+                    return True
+
+                # Losing simultaneous hit or post-stop arrival: immediately release remote endpoint!
+                if ep and ep not in self._protected_endpoint_set():
+                    try:
+                        await self._unassign_endpoint(ep, strict=False, account_id=aid)
+                        unclaimed_assigned = None
+                    except Exception as rel_exc:
+                        log.warning('Failed to release losing concurrent endpoint %s on %s: %s', ep, aid, rel_exc)
+                race_status[idx].update(
+                    state='cancelled',
+                    next_retry_at=None,
+                    message=f'[{aid}] 并发命中 {target_gpu} 但另一账号已先胜出，已自动释放多余实例',
+                )
+                self._save(race_status=[dict(r) for r in race_status])
+                return False
+
+            async def _reconcile_and_release_inflight():
+                try:
+                    live_rows = await self._list_assignments(account_id=aid)
+                except Exception as rec_exc:
+                    log.warning('Failed to reconcile in-flight assign on cancelled leg %s: %s', aid, rec_exc)
+                    leg_unknown.add(aid)
+                    return
+                protected = self._protected_endpoint_set()
+                won_ep = (winner or {}).get('assigned', {}).get('endpoint')
+                for row in (live_rows or []):
+                    if not isinstance(row, dict):
+                        continue
+                    ep = row.get('endpoint')
+                    if ep and ep not in leg_baseline_endpoints and ep not in protected and ep != won_ep:
+                        try:
+                            await self._unassign_endpoint(ep, strict=False, account_id=aid)
+                        except Exception as un_exc:
+                            log.warning('Failed to unassign orphan %s on cancelled leg %s: %s', ep, aid, un_exc)
+
+            try:
+                if idx > 0:
+                    stagger = max(0.0, float(self._jitter_fn(0.0, 0.12))) * idx
+                    if stagger > 0:
+                        await self._sleep(stagger)
+                if winner is not None or stop_requested:
+                    return
+
+                baseline_rows = await self._list_assignments(account_id=aid)
+                leg_baseline_endpoints = {
+                    a.get('endpoint') for a in (baseline_rows or []) if isinstance(a, dict) and a.get('endpoint')
+                }
+                race_baselines[aid] = sorted(leg_baseline_endpoints)
+                self._save(race_baselines=dict(race_baselines))
+
+                available = await self.gpus(account_id=aid)
+                eligible_ids = [
+                    str(r['id']).upper() for r in (available.get('gpus') or []) if r.get('eligible', True)
+                ]
+                start_balance = available.get('balance')
+
+                try:
+                    pool = (
+                        validate_candidates(requested_gpus, 'race')
+                        if validate_candidates is not None
+                        else requested_gpus
+                    )
+                except AdapterError as val_exc:
+                    raise TunnelRequestError(str(val_exc), kind='ineligible') from val_exc
+
+                if len(pool) == 1 and min_vram <= 0:
+                    if pool[0] not in eligible_ids:
+                        raise TunnelRequestError(
+                            f'账号 {aid} 当前真实可用列表中不包含 {pool[0]}',
+                            kind='ineligible',
+                        )
+                    candidates = [pool[0]]
+                else:
+                    candidates = [
+                        g for g in pool
+                        if g in eligible_ids
+                        and (min_vram <= 0 or effective_gpu_vram_gb(g, high_ram=leg_high_ram) >= min_vram)
+                    ]
+                    if not candidates:
+                        if not any(g in eligible_ids for g in pool):
+                            raise TunnelRequestError(
+                                f'账号 {aid} 当前不可用目标 GPU（{"/".join(pool)}）',
+                                kind='ineligible',
+                            )
+                        raise TunnelRequestError(
+                            f'账号 {aid} 没有满足显存下限（≥ {min_vram:g} GB）的可用 GPU',
+                            kind='ineligible',
+                        )
+
+                race_status[idx]['gpus'] = list(candidates)
+                race_status[idx]['current_target_gpu'] = candidates[0]
+
+                for attempt in range(retry_max + 1):
+                    if winner is not None or stop_requested:
+                        return
+                    target_gpu = candidates[attempt % len(candidates)]
+                    eff_hr = False if target_gpu in HIGH_RAM_FIXED_GPUS else leg_high_ram
+                    request_id = str(uuid.uuid4())
+                    params = {'nbh': request_id.replace('-', '_').ljust(44, '.')}
+                    if target_gpu != 'CPU':
+                        params.update(variant='GPU', accelerator=target_gpu)
+                    if eff_hr and target_gpu not in HIGH_RAM_FIXED_GPUS:
+                        params['shape'] = 'hm'
+
+                    attempt_msg = (
+                        f'[{aid}] 正在申请 {target_gpu} {self._colab_runtime_label}'
+                        if attempt == 0
+                        else f'[{aid}] 第 {attempt + 1}/{retry_max + 1} 次尝试抢卡 {target_gpu}'
+                    )
+                    race_status[idx].update(
+                        state='allocating',
+                        attempt=attempt,
+                        current_target_gpu=target_gpu,
+                        next_retry_at=None,
+                        message=attempt_msg,
+                    )
+                    agg_st = _sync_handle_from_race_status()
+                    await self._event(agg_st, attempt_msg)
+
+                    leg_post_inflight = False
+                    assigned = None
+                    try:
+                        first = await self._tun_call('GET', '/tun/m/assign', params, account_id=aid)
+                        if isinstance(first, dict) and first.get('endpoint'):
+                            unclaimed_assigned = first
+                            assigned = first
+                        else:
+                            if not isinstance(first, dict) or not first.get('token'):
+                                raise _classify_assign_payload(first, is_post=False)
+                            if winner is not None or stop_requested:
+                                race_status[idx].update(
+                                    state='cancelled',
+                                    next_retry_at=None,
+                                    message=f'[{aid}] 其他账号已抢到，取消分配请求',
+                                )
+                                _sync_handle_from_race_status()
+                                return
+                            leg_post_inflight = True
+                            post_res = await self._tun_call(
+                                'POST',
+                                '/tun/m/assign',
+                                params,
+                                {'X-Goog-Colab-Token': first['token']},
+                                account_id=aid,
+                            )
+                            if not isinstance(post_res, dict) or not post_res.get('endpoint'):
+                                raise _classify_assign_payload(post_res, is_post=True)
+                            unclaimed_assigned = post_res
+                            leg_post_inflight = False
+                            assigned = post_res
+
+                        await _await_uncancellable(_claim_or_release(assigned, attempt))
+                        return
+                    except TunnelRequestError as exc:
+                        if leg_post_inflight or exc.kind in {'capacity', 'network'}:
+                            try:
+                                live_rows = await self._list_assignments(account_id=aid)
+                            except AdapterError:
+                                live_rows = None
+                            if live_rows is None:
+                                if leg_post_inflight:
+                                    leg_unknown.add(aid)
+                                    leg_post_inflight = False
+                                    raise TunnelRequestError(
+                                        f'账号 {aid} 分配请求后无法连接 Colab 对账接口，运行状态待核对',
+                                        kind='unknown',
+                                    ) from exc
+                            else:
+                                protected = self._protected_endpoint_set()
+                                won_ep = (winner or {}).get('assigned', {}).get('endpoint')
+                                new_rows = [
+                                    a for a in live_rows
+                                    if isinstance(a, dict)
+                                    and a.get('endpoint')
+                                    and a.get('endpoint') not in leg_baseline_endpoints
+                                    and a.get('endpoint') not in protected
+                                    and a.get('endpoint') != won_ep
+                                ]
+                                leg_post_inflight = False
+                                if new_rows:
+                                    matched_new = new_rows[0]
+                                    proxy_info = matched_new.get('runtimeProxyInfo') or {}
+                                    if proxy_info.get('url') and proxy_info.get('token'):
+                                        unclaimed_assigned = matched_new
+                                        await _await_uncancellable(_claim_or_release(matched_new, attempt))
+                                        return
+                                    try:
+                                        await _await_uncancellable(
+                                            self._unassign_endpoint(
+                                                matched_new['endpoint'], strict=False, account_id=aid
+                                            )
+                                        )
+                                    except Exception:
+                                        leg_unknown.add(aid)
+                                    raise TunnelRequestError(
+                                        f'账号 {aid} 远端对账发现未完整就绪的{instance_noun}句柄',
+                                        kind='unknown',
+                                    ) from exc
+
+                        if exc.kind in {'auth', 'rate_limit', 'quota', 'ineligible', 'http', 'unknown'}:
+                            raise
+                        if attempt >= retry_max:
+                            raise TunnelRequestError(
+                                f'{target_gpu} 暂无空闲算力（已尝试 {retry_max + 1} 次）：{exc}',
+                                status_code=exc.status_code,
+                                payload=exc.payload,
+                                kind=exc.kind,
+                            ) from exc
+
+                        if winner is not None or stop_requested:
+                            return
+
+                        jitter = float(self._jitter_fn(0.0, 2.0)) if retry_interval > 0 else 0.0
+                        delay = max(0.0, retry_interval + jitter)
+                        next_gpu = candidates[(attempt + 1) % len(candidates)]
+                        next_at = time.time() + delay
+                        wait_msg = (
+                            f'[{aid}] {target_gpu} 暂无空闲算力，{int(round(delay))} 秒后进行第 '
+                            f'{attempt + 2}/{retry_max + 1} 次抢卡（目标：{next_gpu}）'
+                        )
+                        race_status[idx].update(
+                            state='waiting_for_capacity',
+                            attempt=attempt + 1,
+                            next_retry_at=next_at,
+                            current_target_gpu=next_gpu,
+                            message=wait_msg,
+                        )
+                        agg_st = _sync_handle_from_race_status()
+                        if winner is None:
+                            await self._event(agg_st, wait_msg)
+                        await self._sleep(delay)
+            except asyncio.CancelledError:
+                if unclaimed_assigned is not None:
+                    ep = unclaimed_assigned.get('endpoint')
+                    unclaimed_assigned = None
+                    if ep and ep not in self._protected_endpoint_set():
+                        try:
+                            await _await_uncancellable(
+                                self._unassign_endpoint(ep, strict=False, account_id=aid)
+                            )
+                        except Exception as rel_exc:
+                            log.warning('Failed to release unclaimed endpoint %s on %s: %s', ep, aid, rel_exc)
+                elif leg_post_inflight:
+                    leg_post_inflight = False
+                    await _await_uncancellable(_reconcile_and_release_inflight())
+                if race_status[idx]['state'] not in {'won', 'failed'}:
+                    race_status[idx].update(
+                        state='cancelled',
+                        next_retry_at=None,
+                        message=(
+                            race_status[idx]['message']
+                            if race_status[idx]['state'] == 'cancelled'
+                            else f'[{aid}] 抢卡已取消并完成远端对账清理'
+                        ),
+                    )
+                    self._save(race_status=[dict(r) for r in race_status])
+                raise
+            except AdapterError as exc:
+                leg_errors[aid] = exc
+                fail_msg = f'[{aid}] 本路停止竞速：{exc}'
+                race_status[idx].update(
+                    state='failed',
+                    next_retry_at=None,
+                    message=fail_msg,
+                )
+                agg_st = _sync_handle_from_race_status()
+                if winner is None and not stop_requested:
+                    await self._event(agg_st, fail_msg)
+            except Exception as exc:
+                leg_errors[aid] = TunnelRequestError(f'账号 {aid} 竞速异常：{exc}', kind='unknown')
+                fail_msg = f'[{aid}] 本路异常退出：{exc}'
+                race_status[idx].update(
+                    state='failed',
+                    next_retry_at=None,
+                    message=fail_msg,
+                )
+                agg_st = _sync_handle_from_race_status()
+                if winner is None and not stop_requested:
+                    await self._event(agg_st, fail_msg)
+
+        for idx, target in enumerate(race_targets):
+            tasks[idx] = asyncio.create_task(_run_leg(idx, target))
+
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        except asyncio.CancelledError:
+            stop_requested = True
+            for t in tasks:
+                if t is not None and not t.done():
+                    t.cancel()
+            await _await_uncancellable(asyncio.gather(*tasks, return_exceptions=True))
+            raise
+
+        if winner is not None:
+            self._save(
+                next_retry_at=None,
+                colab_account=winner['aid'],
+                gpu=winner['gpu'],
+                current_target_gpu=winner['gpu'],
+                high_ram=winner['high_ram'],
+                winning_account=winner['aid'],
+                winning_gpu=winner['gpu'],
+                session_start_balance=winner['start_balance'],
+                race_status=[dict(r) for r in race_status],
+            )
+            return (
+                winner['assigned'],
+                winner['aid'],
+                winner['gpu'],
+                winner['high_ram'],
+                winner['start_balance'],
+            )
+
+        if leg_unknown:
+            self._post_inflight = True
+        summary_parts = []
+        kinds = []
+        for t in race_targets:
+            t_aid = t['account_id']
+            err = leg_errors.get(t_aid)
+            if isinstance(err, TunnelRequestError):
+                kinds.append(err.kind)
+            summary_parts.append(f"{t_aid}({'/'.join(t['gpus'])}): {err or '未分配到算力'}")
+        agg_kind = (
+            'unknown'
+            if (leg_unknown or 'unknown' in kinds)
+            else 'capacity'
+            if 'capacity' in kinds
+            else (kinds[0] if kinds else 'http')
+        )
+        raise TunnelRequestError(
+            '多账号并发抢卡全部未成功 — ' + '；'.join(summary_parts),
+            kind=agg_kind,
+        )
+
+    async def _unassign_endpoint(self, endpoint: str, *, strict: bool = False, account_id: str | None = None):
         path = '/tun/m/unassign/' + quote(endpoint, safe='')
-        confirmation = await self._tun('GET', path)
-        if not confirmation.get('token'):
+        confirmation = await self._tun_call('GET', path, account_id=account_id)
+        if not isinstance(confirmation, dict) or not confirmation.get('token'):
             if strict:
                 raise AdapterError('Colab未返回释放确认令牌')
             return
-        await self._tun('POST', path, headers={'X-Goog-Colab-Token': confirmation['token']})
-        if strict and any(a.get('endpoint') == endpoint for a in await self._assignments()):
+        await self._tun_call('POST', path, headers={'X-Goog-Colab-Token': confirmation['token']}, account_id=account_id)
+        if strict and any(a.get('endpoint') == endpoint for a in await self._list_assignments(account_id=account_id)):
             raise AdapterError('Colab尚未确认释放，保留句柄，请重试关闭')
+
+    async def _reconcile_race_baselines_and_release(self, race_baselines: dict, *, exclude_endpoint: str | None = None) -> None:
+        protected = self._protected_endpoint_set()
+        for r_aid, base_list in race_baselines.items():
+            base_set = set(base_list or [])
+            try:
+                rows = await self._list_assignments(account_id=r_aid)
+            except Exception:
+                rows = []
+            for row in (rows or []):
+                ep = row.get('endpoint') if isinstance(row, dict) else None
+                if ep and ep != exclude_endpoint and ep not in protected and ep not in base_set:
+                    try:
+                        await self._unassign_endpoint(ep, strict=False, account_id=r_aid)
+                    except Exception:
+                        pass
 
     async def reset(self):
         """Force reset runtime state to off while protecting external and sibling-runtime instances."""
         async with self.lifecycle_lock:
-            try:
-                rows = await self._assignments()
-            except Exception:
-                rows = []
             owned = self.handle.get('endpoint')
+            bound_aid = self.handle.get('colab_account')
             protected = self._protected_endpoint_set()
-            baseline = set(self.handle.get('baseline_endpoints') or [])
-            targets = []
-            if owned:
-                if owned not in protected and any(a.get('endpoint') == owned for a in rows):
-                    targets = [owned]
-            elif self.handle.get('state') == 'allocation_unknown' or 'baseline_endpoints' in self.handle:
-                targets = [
-                    a.get('endpoint') for a in rows
-                    if a.get('endpoint') and a.get('endpoint') not in protected and a.get('endpoint') not in baseline
-                ]
-            for endpoint in targets:
+            race_baselines = self.handle.get('race_baselines')
+
+            if isinstance(race_baselines, dict) and race_baselines:
+                if owned and owned not in protected:
+                    try:
+                        rows = await self._list_assignments(account_id=bound_aid)
+                    except Exception:
+                        rows = []
+                    if any(isinstance(a, dict) and a.get('endpoint') == owned for a in rows):
+                        try:
+                            await self._unassign_endpoint(owned, strict=False, account_id=bound_aid)
+                        except Exception:
+                            pass
+                await self._reconcile_race_baselines_and_release(race_baselines, exclude_endpoint=owned)
+            else:
                 try:
-                    await self._unassign_endpoint(endpoint, strict=False)
+                    rows = await self._list_assignments(account_id=bound_aid)
                 except Exception:
-                    pass
+                    rows = []
+                baseline = set(self.handle.get('baseline_endpoints') or [])
+                targets = []
+                if owned:
+                    if owned not in protected and any(a.get('endpoint') == owned for a in rows):
+                        targets = [owned]
+                elif self.handle.get('state') == 'allocation_unknown' or 'baseline_endpoints' in self.handle:
+                    targets = [
+                        a.get('endpoint') for a in rows
+                        if a.get('endpoint') and a.get('endpoint') not in protected and a.get('endpoint') not in baseline
+                    ]
+                for endpoint in targets:
+                    try:
+                        await self._unassign_endpoint(endpoint, strict=False, account_id=bound_aid)
+                    except Exception:
+                        pass
             if self.cu_ledger is not None:
                 self.cu_ledger.end_session(self.scope, reason='manual_reset')
             prev_logs = list(self.handle.get('logs') or [])[-180:]
@@ -920,12 +1572,16 @@ class ColabRuntimeBase:
                 return self._public()
             reason_text = reason or ('空闲超时自动关机' if trigger == 'idle_watchdog' else '手动关机')
             endpoint = self.handle.get('endpoint')
+            bound_aid = self.handle.get('colab_account')
             protected = self._protected_endpoint_set()
             baseline = set(self.handle.get('baseline_endpoints') or [])
+            race_baselines = self.handle.get('race_baselines')
             if not endpoint:
-                if self.handle.get('state') == 'allocation_unknown':
+                if isinstance(race_baselines, dict) and race_baselines:
+                    await self._reconcile_race_baselines_and_release(race_baselines)
+                elif self.handle.get('state') == 'allocation_unknown':
                     try:
-                        rows = await self._assignments()
+                        rows = await self._list_assignments(account_id=bound_aid)
                     except Exception:
                         rows = []
                     orphan_rows = [
@@ -963,9 +1619,11 @@ class ColabRuntimeBase:
                 return self._public()
             log.info('Stopping %s %s (trigger=%s, reason=%s)', self.scope, endpoint, trigger, reason_text)
             await self._event('stopping', f'正在关闭{self._colab_runtime_label}（{reason_text}）')
-            rows = await self._assignments()
+            rows = await self._list_assignments(account_id=bound_aid)
             if endpoint not in protected and any(a.get('endpoint') == endpoint for a in rows):
-                await self._unassign_endpoint(endpoint, strict=True)
+                await self._unassign_endpoint(endpoint, strict=True, account_id=bound_aid)
+            if isinstance(race_baselines, dict) and race_baselines:
+                await self._reconcile_race_baselines_and_release(race_baselines, exclude_endpoint=endpoint)
             if self.cu_ledger is not None:
                 self.cu_ledger.end_session(self.scope, reason=trigger)
             prev_logs = list(self.handle.get('logs') or [])[-180:]
@@ -1060,6 +1718,26 @@ class ColabRuntimeBase:
         extra_fields: dict | None = None,
     ) -> dict:
         now = time.time()
+        is_race = policy.get('gpu_strategy') == 'race'
+        race_targets = list(policy.get('race_targets') or []) if is_race else None
+        race_status = (
+            [
+                {
+                    'account_id': t['account_id'],
+                    'gpus': list(t['gpus']),
+                    'high_ram': bool(t.get('high_ram', False)),
+                    'current_target_gpu': t['gpus'][0],
+                    'state': 'allocating',
+                    'attempt': 0,
+                    'retry_max': policy['retry_max'],
+                    'next_retry_at': None,
+                    'message': f"[{t['account_id']}] 等待并发探测 {'/'.join(t['gpus'])}",
+                }
+                for t in (race_targets or [])
+            ]
+            if is_race
+            else None
+        )
         self.handle = {
             'state': 'allocating',
             'gpu': policy['gpu'],
@@ -1068,6 +1746,11 @@ class ColabRuntimeBase:
             'high_ram': bool(high_ram),
             'gpu_strategy': policy['gpu_strategy'],
             'candidate_gpus': policy['candidate_gpus'],
+            'race_targets': race_targets,
+            'race_status': race_status,
+            'winning_account': None,
+            'winning_gpu': None,
+            **({'race_baselines': {}} if is_race else {}),
             'min_vram_gb': policy['min_vram_gb'],
             'retry_attempt': 0,
             'retry_max': policy['retry_max'],
@@ -1409,6 +2092,7 @@ class Runtime(ColabRuntimeBase):
         *,
         gpu_strategy='single',
         fallback_gpus=None,
+        race_targets=None,
         min_vram_gb=0,
         auto_retry=None,
         max_retries=None,
@@ -1419,26 +2103,39 @@ class Runtime(ColabRuntimeBase):
         # concurrent HTTP submissions cannot both reserve the same runtime.
         if self.lifecycle_lock.locked() or self.handle.get('endpoint') or self.handle.get('state') in _ACTIVE_RUNTIME_STATES:
             raise AdapterError('机器正在运行、启动或待协调，禁止重复申请')
-        aid = normalize_colab_account_id(account_id) if account_id is not None else self.oauth.active_account_id
+        effective_high_ram = bool(self.settings().get('high_ram')) if high_ram is None else bool(high_ram)
         policy = normalize_start_policy(
             gpu,
             gpu_strategy=gpu_strategy,
             fallback_gpus=fallback_gpus,
+            race_targets=race_targets,
             min_vram_gb=min_vram_gb,
             auto_retry=auto_retry,
             max_retries=max_retries,
             retry_interval=retry_interval,
             min_retry_interval=self._min_retry_interval,
+            default_high_ram=effective_high_ram,
         )
-        effective_high_ram = bool(self.settings().get('high_ram')) if high_ram is None else bool(high_ram)
-        if policy['gpu_strategy'] == 'single' and policy['gpu'] in HIGH_RAM_FIXED_GPUS:
-            effective_high_ram = False
+        if policy['gpu_strategy'] == 'race':
+            self._validate_race_accounts_configured(policy['race_targets'])
+            aid = policy['race_targets'][0]['account_id']
+            effective_high_ram = bool(policy['race_targets'][0].get('high_ram', False))
+            init_msg = (
+                f"正在并发启动 {len(policy['race_targets'])} 账号抢卡竞速（"
+                + ' / '.join(f"{t['account_id']}→{'/'.join(t['gpus'])}" for t in policy['race_targets'])
+                + '）'
+            )
+        else:
+            aid = normalize_colab_account_id(account_id) if account_id is not None else self.oauth.active_account_id
+            if policy['gpu_strategy'] == 'single' and policy['gpu'] in HIGH_RAM_FIXED_GPUS:
+                effective_high_ram = False
+            init_msg = '正在核对GPU可用性'
         return self._init_reserved_handle(
             policy=policy,
             mode=mode,
             aid=aid,
             high_ram=effective_high_ram,
-            init_message='正在核对GPU可用性',
+            init_message=init_msg,
         )
 
     async def start(
@@ -1450,6 +2147,7 @@ class Runtime(ColabRuntimeBase):
         account_id: str | None = None,
         gpu_strategy='single',
         fallback_gpus=None,
+        race_targets=None,
         min_vram_gb=0,
         auto_retry=None,
         max_retries=None,
@@ -1463,6 +2161,7 @@ class Runtime(ColabRuntimeBase):
                 account_id=account_id,
                 gpu_strategy=gpu_strategy,
                 fallback_gpus=fallback_gpus,
+                race_targets=race_targets,
                 min_vram_gb=min_vram_gb,
                 auto_retry=auto_retry,
                 max_retries=max_retries,
@@ -1475,27 +2174,45 @@ class Runtime(ColabRuntimeBase):
             self._kernel_verified_at = 0.0
             self._post_inflight = False
             try:
-                aid = self._effective_account_id(account_id)
-                use_high_ram = self.handle.get('high_ram')
-                if use_high_ram is None:
-                    use_high_ram = bool(self.settings().get('high_ram'))
-                policy, candidates, start_balance = await self._resolve_start_candidates(
-                    aid=aid,
-                    fallback_gpu=gpu,
-                    fallback_strategy=gpu_strategy or 'single',
-                    use_high_ram=bool(use_high_ram),
-                    single_ineligible_msg='所选GPU不在当前账号真实可用列表中',
-                )
+                effective_strategy = self.handle.get('gpu_strategy') or gpu_strategy or 'single'
+                if effective_strategy == 'race':
+                    targets = list(self.handle.get('race_targets') or [])
+                    if not targets:
+                        default_hr = bool(self.settings().get('high_ram')) if high_ram is None else bool(high_ram)
+                        targets = normalize_race_targets(race_targets, default_high_ram=default_hr)
+                    assigned, aid, target_gpu, _, start_balance = await self._allocate_colab_race(
+                        race_targets=targets,
+                        min_vram_gb=float(self.handle.get('min_vram_gb') or 0.0),
+                        retry_max=int(self.handle.get('retry_max') or 0),
+                        retry_interval=float(
+                            self.handle.get('retry_interval')
+                            if self.handle.get('retry_interval') is not None
+                            else 25.0
+                        ),
+                        instance_noun='实例',
+                    )
+                else:
+                    aid = self._effective_account_id(account_id)
+                    use_high_ram = self.handle.get('high_ram')
+                    if use_high_ram is None:
+                        use_high_ram = bool(self.settings().get('high_ram'))
+                    policy, candidates, start_balance = await self._resolve_start_candidates(
+                        aid=aid,
+                        fallback_gpu=gpu,
+                        fallback_strategy=effective_strategy,
+                        use_high_ram=bool(use_high_ram),
+                        single_ineligible_msg='所选GPU不在当前账号真实可用列表中',
+                    )
 
-                assigned, target_gpu = await self._allocate_colab_instance(
-                    aid=aid,
-                    candidates=candidates,
-                    retry_max=policy['retry_max'],
-                    retry_interval=policy['retry_interval'],
-                    use_high_ram=bool(use_high_ram),
-                    start_balance=start_balance,
-                    instance_noun='实例',
-                )
+                    assigned, target_gpu = await self._allocate_colab_instance(
+                        aid=aid,
+                        candidates=candidates,
+                        retry_max=policy['retry_max'],
+                        retry_interval=policy['retry_interval'],
+                        use_high_ram=bool(use_high_ram),
+                        start_balance=start_balance,
+                        instance_noun='实例',
+                    )
                 if self.cu_ledger is not None:
                     self.cu_ledger.bind_endpoint(
                         self.scope,

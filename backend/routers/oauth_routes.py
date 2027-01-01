@@ -87,11 +87,17 @@ async def oauth_delete_colab_account(account_id: str, request: Request):
         target = normalize_colab_account_id(account_id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    bound = (getattr(m.runtime, 'handle', None) or {}).get('colab_account') if m.runtime else None
-    if _is_runtime_active_for_account_switch() and bound == target:
+    img_h = (getattr(m.runtime, 'handle', None) or {}) if m.runtime else {}
+    img_racing = {
+        t.get('account_id') for t in (img_h.get('race_targets') or []) if isinstance(t, dict)
+    } if img_h.get('gpu_strategy') == 'race' and not img_h.get('endpoint') else set()
+    if _is_runtime_active_for_account_switch() and (img_h.get('colab_account') == target or target in img_racing):
         raise HTTPException(409, '该 Colab 账号正在运行或抢卡中，请先关机或停止抢卡后再删除')
-    llm_bound = (getattr(m.llm_runtime, 'handle', None) or {}).get('colab_account') if m.llm_runtime else None
-    if _is_llm_runtime_active_for_account_switch() and llm_bound == target:
+    llm_h = (getattr(m.llm_runtime, 'handle', None) or {}) if m.llm_runtime else {}
+    llm_racing = {
+        t.get('account_id') for t in (llm_h.get('race_targets') or []) if isinstance(t, dict)
+    } if llm_h.get('gpu_strategy') == 'race' and not llm_h.get('endpoint') else set()
+    if _is_llm_runtime_active_for_account_switch() and (llm_h.get('colab_account') == target or target in llm_racing):
         raise HTTPException(409, '该 Colab 账号正在运行大模型或抢卡中，请先关闭大模型后再删除')
     try:
         return m._oauth_manager().delete_colab_account(

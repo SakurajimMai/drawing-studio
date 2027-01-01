@@ -25,7 +25,7 @@ def get_panel(job, page, index):
 def edit_panel(db, job, page, index, data):
     panel = get_panel(job, page, index)
     updated = {**panel}
-    for key, limit in [('visual', 1200), ('scene', 1200), ('dialogue', MAX_WORDS)]:
+    for key, limit in [('visual', 1200), ('scene', 1200), ('dialogue', MAX_WORDS), ('speaker', 60)]:
         if key in data:
             value = str(data[key] or '').strip()
             if len(value) > limit or (not value and key == 'visual') or '\n' in value:

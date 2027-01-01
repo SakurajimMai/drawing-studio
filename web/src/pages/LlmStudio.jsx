@@ -6,7 +6,16 @@ import {
 import { IS_DEMO, api, post, patch, enc } from '../api';
 import { Button, ErrorBox, Field, Section, Status, Fold, copyWithFeedback, useCopyFeedback } from '../ui';
 import { formatCu } from '../taskData';
-import { LLM_GPU_HINTS, effectiveGpuVramGb, resolveColabAccounts } from '../machineState';
+import {
+  LLM_GPU_HINTS,
+  RACE_GPU_CATALOG,
+  effectiveGpuVramGb,
+  ensureValidRaceTargets,
+  isHighRamToggleableGpu,
+  resolveColabAccountLabel,
+  resolveColabAccounts,
+} from '../machineState';
+import { RaceStatusBanner, RaceTargetEditor } from '../components/RaceOrchestrator';
 import {
   ESSAY_HUMANIZER_MODES,
   LLM_GPU_VRAM_GB,
@@ -50,6 +59,7 @@ const FALLBACK_DEFAULT_CONFIG = {
   account_id: '',
   gpu_strategy: 'single',
   fallback_gpus: ['L4', 'A100', 'H100', 'G4'],
+  race_targets: [],
   min_vram_gb: 24,
   auto_retry: false,
   max_retries: 20,
@@ -144,6 +154,31 @@ export default function LlmStudio({
   }, [snippetTab, form.preset_id]);
 
   const colabAccounts = resolveColabAccounts(settings);
+  const configuredColabAccounts = colabAccounts.filter(acc => acc?.configured);
+  const ninferLockedGpus =
+    (form.engine || 'llama_cpp') === 'ninfer'
+      ? [form.ninfer_profile === 'g4_sm120a' ? 'G4' : 'L4']
+      : null;
+
+  useEffect(() => {
+    if (form.gpu_strategy !== 'race') return;
+    const synced = ensureValidRaceTargets(form.race_targets, colabAccounts, {
+      preferredGpus: ninferLockedGpus
+        ? [ninferLockedGpus[0], ninferLockedGpus[0]]
+        : [form.gpu || 'L4', form.gpu === 'A100' ? 'G4' : 'A100'],
+      defaultHighRam: form.high_ram,
+      allowedGpus: ninferLockedGpus,
+    });
+    if (JSON.stringify(synced) !== JSON.stringify(form.race_targets || [])) {
+      setForm(old => ({ ...old, race_targets: synced }));
+    }
+  }, [
+    form.gpu_strategy,
+    form.engine,
+    form.ninfer_profile,
+    settings?.colab_accounts,
+    settings?.colab_configured,
+  ]);
 
   const targetAccount = form.account_id || llmRuntime?.colab_account || settings?.active_colab_account || 'default';
   const targetAccConfigured = Boolean(colabAccounts.find(acc => acc.id === targetAccount)?.configured);
@@ -193,12 +228,15 @@ export default function LlmStudio({
     memoryPercent,
   } = getLlmViewState(llmRuntime, llmError);
 
+  const isLiveRacing =
+    llmRuntime?.gpu_strategy === 'race' && ['allocating', 'waiting_for_capacity'].includes(llmRuntime?.state);
+
   useEffect(() => {
-    if (!isWaitingCapacity) return undefined;
+    if (!isWaitingCapacity && !isLiveRacing) return undefined;
     setNowSec(Math.floor(Date.now() / 1000));
     const timer = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
     return () => clearInterval(timer);
-  }, [isWaitingCapacity]);
+  }, [isWaitingCapacity, isLiveRacing]);
 
   const selectedPreset = presets.find(p => p.id === form.preset_id) || null;
   const vramWarn = getLlmVramWarning({
@@ -297,9 +335,17 @@ export default function LlmStudio({
       frp_server_addr: form.frp_server_addr || '',
       frp_server_port: Number(form.frp_server_port) || 7000,
       frp_remote_port: Number(form.frp_remote_port) || 7029,
-      account_id: form.account_id || '',
+      account_id: form.gpu_strategy === 'race' ? '' : (form.account_id || ''),
       gpu_strategy: form.gpu_strategy || 'single',
       fallback_gpus: form.gpu_strategy === 'fallback' ? effectiveFallbackGpus : (form.fallback_gpus || ['L4', 'A100', 'H100', 'G4']),
+      race_targets:
+        form.gpu_strategy === 'race'
+          ? (form.race_targets || []).map(r => ({
+              account_id: r.account_id,
+              gpu: r.gpu,
+              high_ram: isHighRamToggleableGpu(r.gpu) ? Boolean(r.high_ram) : false,
+            }))
+          : undefined,
       min_vram_gb: form.gpu_strategy === 'fallback' ? (Number(form.min_vram_gb) || 0) : 0,
       auto_retry: Boolean(form.auto_retry),
       max_retries: form.auto_retry ? Math.max(1, Number(form.max_retries) || 20) : 0,
@@ -663,6 +709,11 @@ export default function LlmStudio({
             <div className="row wrap" style={{ gap: '8px' }}>
               <Status state={llmRuntime?.state || 'off'} />
               <span className="pill tone-muted">{isNinfer ? 'NInfer 极速引擎' : 'llama.cpp (GGUF)'}</span>
+              {(llmRuntime?.winning_account || (active && llmRuntime?.colab_account)) && (
+                <span className="pill tone-muted">
+                  账号：{resolveColabAccountLabel(colabAccounts, llmRuntime?.winning_account || llmRuntime?.colab_account)}
+                </span>
+              )}
               {sharedAccount && <span className="cu-compare-pill">同号双开 · 已独立分账</span>}
             </div>
             <Button className="mini-btn" onClick={() => { loadGpus(); refresh(['llm_runtime', 'cu_summary', 'runtime']); }}>
@@ -679,7 +730,15 @@ export default function LlmStudio({
           </h2>
           <p className="muted">{statusSubtitle}</p>
 
-          {isWaitingCapacity && (
+          <RaceStatusBanner
+            runtime={llmRuntime}
+            colabAccounts={colabAccounts}
+            nowSec={nowSec}
+            onStop={() => action('stop')}
+            stopping={busy === 'stop'}
+          />
+
+          {isWaitingCapacity && llmRuntime?.gpu_strategy !== 'race' && (
             <div className="waiting-banner" role="status">
               <div className="row between wrap" style={{ gap: '8px' }}>
                 <div>
@@ -767,23 +826,35 @@ export default function LlmStudio({
               <Button
                 primary
                 onClick={() => action('start', buildConfigPayload())}
-                disabled={!canStart || !form.gpu || !!busy}
+                disabled={
+                  !canStart ||
+                  !!busy ||
+                  (form.gpu_strategy === 'race'
+                    ? configuredColabAccounts.length < 2 || (form.race_targets || []).length < 2
+                    : !form.gpu)
+                }
               >
                 <Power size={17} />
-                {busy === 'start' ? '正在申请…' : uncertain ? '正在确认状态…' : `启动 ${form.gpu || 'L4'} 大模型服务`}
+                {busy === 'start'
+                  ? '正在申请…'
+                  : uncertain
+                    ? '正在确认状态…'
+                    : form.gpu_strategy === 'race'
+                      ? `启动 ${Math.max(2, (form.race_targets || []).length)} 账号并发抢卡`
+                      : `启动 ${form.gpu || 'L4'} 大模型服务`}
               </Button>
             )}
             {active && (
               <Button
                 onClick={() => {
-                  if (isWaitingCapacity || confirm('关闭大模型运行时将停止 OpenAI API，不会影响生图机器。确定关闭？')) {
+                  if (isWaitingCapacity || isLiveRacing || confirm('关闭大模型运行时将停止 OpenAI API，不会影响生图机器。确定关闭？')) {
                     action('stop');
                   }
                 }}
                 disabled={!!busy || uncertain}
               >
                 <Power size={17} />
-                {busy === 'stop' ? '正在停止…' : isWaitingCapacity ? '停止抢卡' : '关闭大模型'}
+                {busy === 'stop' ? '正在停止…' : isWaitingCapacity || isLiveRacing ? '停止抢卡' : '关闭大模型'}
               </Button>
             )}
             {needsReset && (
@@ -1045,7 +1116,7 @@ export default function LlmStudio({
           </div>
 
           <div className="capacity-policy-box">
-            <Field label="抢卡策略（支持无空闲自动排队）" hint="固定单卡严格只抢目标型号（如 L4 或 T4）；自动轮询可在无空闲时依次探测备用卡">
+            <Field label="抢卡策略（支持无空闲自动排队）" hint="固定单卡严格只抢目标型号；自动轮询单账号候选卡；多账号并发抢卡支持多个 Colab 账号同时抢 GPU（抢到即停）。">
               <div className="strategy-tabs" role="radiogroup" aria-label="大模型抢卡策略">
                 <button
                   type="button"
@@ -1067,8 +1138,50 @@ export default function LlmStudio({
                 >
                   自动轮询候选卡
                 </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={form.gpu_strategy === 'race'}
+                  className={form.gpu_strategy === 'race' ? 'active' : ''}
+                  disabled={active && !isUnknown}
+                  onClick={() => {
+                    setDirty(true);
+                    setForm(old => ({
+                      ...old,
+                      gpu_strategy: 'race',
+                      auto_retry: true,
+                      race_targets: ensureValidRaceTargets(old.race_targets, colabAccounts, {
+                        preferredGpus: ninferLockedGpus
+                          ? [ninferLockedGpus[0], ninferLockedGpus[0]]
+                          : [old.gpu || 'L4', old.gpu === 'A100' ? 'G4' : 'A100'],
+                        defaultHighRam: old.high_ram,
+                        allowedGpus: ninferLockedGpus,
+                      }),
+                    }));
+                  }}
+                >
+                  多账号并发抢卡（抢到即停）
+                </button>
               </div>
             </Field>
+
+            {form.gpu_strategy === 'race' && (
+              <RaceTargetEditor
+                colabAccounts={colabAccounts}
+                targets={form.race_targets || []}
+                onChange={nextTargets => updateField('race_targets', nextTargets)}
+                gpuOptions={ninferLockedGpus || Array.from(new Set([...RACE_GPU_CATALOG, ...allGpuIds]))}
+                gpuHints={LLM_GPU_HINTS}
+                disabled={active && !isUnknown}
+                openSettings={openSettings}
+                defaultHighRam={form.high_ram}
+                engineLockHint={
+                  ninferLockedGpus
+                    ? `当前选择 NInfer (${form.ninfer_profile}) 引擎，各账号统一并发争抢 ${ninferLockedGpus[0]} 算力；切换为 llama.cpp 可跨型号混抢（如 A100 + G4 + L4）。`
+                    : ''
+                }
+              />
+            )}
 
             {form.gpu_strategy === 'fallback' && (
               <div className="stack" style={{ gap: '8px', marginTop: '8px' }}>
@@ -1104,8 +1217,34 @@ export default function LlmStudio({
                   disabled={active && !isUnknown}
                   onChange={e => updateField('auto_retry', e.target.checked)}
                 />
-                <strong>无空闲卡时自动排队抢卡（推荐 L4/T4 高峰期开启）</strong>
+                <strong>无空闲卡时自动排队抢卡（推荐高峰期或多账号竞速开启）</strong>
               </label>
+              {form.auto_retry && (
+                <div className="row wrap" style={{ gap: '10px', marginTop: '6px' }}>
+                  <label className="stack" style={{ gap: '4px', flex: '1 1 130px' }}>
+                    <small className="muted">最多重试轮数</small>
+                    <input
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={form.max_retries ?? 20}
+                      disabled={active && !isUnknown}
+                      onChange={e => updateField('max_retries', Math.max(1, Math.min(120, Number(e.target.value) || 20)))}
+                    />
+                  </label>
+                  <label className="stack" style={{ gap: '4px', flex: '1 1 130px' }}>
+                    <small className="muted">轮询间隔（秒，≥15）</small>
+                    <input
+                      type="number"
+                      min={15}
+                      max={300}
+                      value={form.retry_interval ?? 25}
+                      disabled={active && !isUnknown}
+                      onChange={e => updateField('retry_interval', Math.max(15, Math.min(300, Number(e.target.value) || 25)))}
+                    />
+                  </label>
+                </div>
+              )}
             </div>
           </div>
 

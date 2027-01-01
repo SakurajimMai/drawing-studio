@@ -5,11 +5,15 @@ import { Button, ErrorBox, Field, Section, Status, Fold, TaskStatus, TaskProgres
 import {
   getMachineViewState,
   HIGH_RAM_FIXED_GPUS,
+  RACE_GPU_CATALOG,
   isHighRamToggleableGpu,
   effectiveGpuVramGb,
   DRAW_GPU_HINTS,
   resolveColabAccounts,
+  resolveColabAccountLabel,
+  ensureValidRaceTargets,
 } from '../machineState';
+import { RaceStatusBanner, RaceTargetEditor } from '../components/RaceOrchestrator';
 import { taskTitle, taskTypeBadge, taskCostDisplay, formatCu } from '../taskData';
 
 const DEFAULT_FALLBACK_ORDER = ['G4', 'H100', 'A100', 'L4', 'T4'];
@@ -24,6 +28,7 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [gpuStrategy, setGpuStrategy] = useState('single');
   const [fallbackGpus, setFallbackGpus] = useState(['G4', 'H100', 'A100', 'L4']);
+  const [raceTargets, setRaceTargets] = useState([]);
   const [minVramGb, setMinVramGb] = useState(0);
   const [autoRetry, setAutoRetry] = useState(false);
   const [maxRetries, setMaxRetries] = useState(20);
@@ -36,8 +41,18 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
   const lastRequestedAccRef = useRef('');
 
   const colabAccounts = resolveColabAccounts(settings);
+  const configuredColabAccounts = colabAccounts.filter(acc => acc?.configured);
   const selectedAccEntry = colabAccounts.find(acc => acc.id === colabAccount);
   const selectedAccConfigured = Boolean(selectedAccEntry?.configured);
+
+  useEffect(() => {
+    setRaceTargets(prev =>
+      ensureValidRaceTargets(prev, colabAccounts, {
+        preferredGpus: ['A100', 'G4'],
+        defaultHighRam: highRam,
+      }),
+    );
+  }, [settings?.colab_accounts, settings?.colab_configured]);
 
   const loadGpus = async (accountId = null) => {
     try {
@@ -158,12 +173,15 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
           ? 'T4 开启高内存后系统内存由 12.7 GB 提升至 51 GB（费率均约 1.32 CU/h，显存约 15 GB），可明显减少大模型 OOM。'
           : 'T4 开启高内存可达 51 GB 系统内存（费率不变），A100 开启高内存可升级为 80 GB 显存 + 167 GB 内存；L4 / G4 / H100 为固定高内存规格。');
 
+  const isLiveRacing =
+    runtime?.gpu_strategy === 'race' && ['allocating', 'waiting_for_capacity'].includes(runtime?.state);
+
   useEffect(() => {
-    if (!isWaitingCapacity) return undefined;
+    if (!isWaitingCapacity && !isLiveRacing) return undefined;
     setNowSec(Math.floor(Date.now() / 1000));
     const timer = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
     return () => clearInterval(timer);
-  }, [isWaitingCapacity]);
+  }, [isWaitingCapacity, isLiveRacing]);
 
   const gpuVram = id => {
     const found = gpus.find(g => g.id === id);
@@ -208,8 +226,15 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
           </div>
         )}
         <section className="machine-card">
-          <div className="row between">
-            <Status state={runtime?.state} />
+          <div className="row between wrap" style={{ gap: '8px' }}>
+            <div className="row wrap" style={{ gap: '8px' }}>
+              <Status state={runtime?.state} />
+              {(runtime?.winning_account || (active && runtime?.colab_account)) && (
+                <span className="pill tone-muted">
+                  账号：{resolveColabAccountLabel(colabAccounts, runtime?.winning_account || runtime?.colab_account)}
+                </span>
+              )}
+            </div>
             <Button className="mini-btn" onClick={() => { loadGpus(); refresh(['runtime']); }} title="刷新额度与状态">
               <RefreshCw size={13} />
               刷新额度
@@ -219,7 +244,14 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
           <p className="muted">
             {statusSubtitle}
           </p>
-          {isWaitingCapacity && (
+          <RaceStatusBanner
+            runtime={runtime}
+            colabAccounts={colabAccounts}
+            nowSec={nowSec}
+            onStop={() => action('stop')}
+            stopping={busy === 'stop'}
+          />
+          {isWaitingCapacity && runtime?.gpu_strategy !== 'race' && (
             <div className="waiting-banner" role="status">
               <div className="row between wrap" style={{ gap: '8px' }}>
                 <div>
@@ -390,7 +422,7 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
             ))}
           </div>
           <div className="capacity-policy-box">
-            <Field label="抢卡策略" hint="固定单卡严格不降级；自动轮询会在目标卡无空闲时按候选顺序向下尝试。">
+            <Field label="抢卡策略" hint="固定单卡严格不降级；自动轮询按单账号候选顺序尝试；多账号并发抢卡可让多个账号同时抢不同 GPU（抢到任意一张即停）。">
               <div className="strategy-tabs" role="radiogroup" aria-label="抢卡策略">
                 <button
                   type="button"
@@ -412,8 +444,40 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
                 >
                   自动轮询候选卡
                 </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={gpuStrategy === 'race'}
+                  className={gpuStrategy === 'race' ? 'active' : ''}
+                  disabled={active && !isUnknown}
+                  onClick={() => {
+                    setGpuStrategy('race');
+                    setAutoRetry(true);
+                    setRaceTargets(prev =>
+                      ensureValidRaceTargets(prev, colabAccounts, {
+                        preferredGpus: ['A100', 'G4'],
+                        defaultHighRam: highRam,
+                      }),
+                    );
+                  }}
+                >
+                  多账号并发抢卡（抢到即停）
+                </button>
               </div>
             </Field>
+
+            {gpuStrategy === 'race' && (
+              <RaceTargetEditor
+                colabAccounts={colabAccounts}
+                targets={raceTargets}
+                onChange={setRaceTargets}
+                gpuOptions={Array.from(new Set([...RACE_GPU_CATALOG, ...allGpuIds]))}
+                gpuHints={DRAW_GPU_HINTS}
+                disabled={active && !isUnknown}
+                openSettings={openSettings}
+                defaultHighRam={highRam}
+              />
+            )}
 
             {gpuStrategy === 'fallback' && (
               <div className="stack" style={{ gap: '10px', marginTop: '8px' }}>
@@ -508,34 +572,66 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
               <Button
                 primary
                 onClick={() =>
-                  action('start', {
-                    gpu,
-                    mode,
-                    account_id: colabAccount,
-                    gpu_strategy: gpuStrategy,
-                    fallback_gpus: gpuStrategy === 'fallback' ? effectiveFallbackGpus : undefined,
-                    min_vram_gb: gpuStrategy === 'fallback' ? Number(minVramGb) || 0 : 0,
-                    auto_retry: Boolean(autoRetry),
-                    max_retries: autoRetry ? Math.max(1, Number(maxRetries) || 20) : 0,
-                    retry_interval: Math.max(15, Number(retryInterval) || 30),
-                    high_ram: highRamSupported ? Boolean(highRam) : undefined,
-                  })
+                  action(
+                    'start',
+                    gpuStrategy === 'race'
+                      ? {
+                          gpu: raceTargets[0]?.gpu || gpu || 'G4',
+                          mode,
+                          gpu_strategy: 'race',
+                          race_targets: raceTargets.map(r => ({
+                            account_id: r.account_id,
+                            gpu: r.gpu,
+                            high_ram: isHighRamToggleableGpu(r.gpu) ? Boolean(r.high_ram) : false,
+                          })),
+                          auto_retry: Boolean(autoRetry),
+                          max_retries: autoRetry ? Math.max(1, Number(maxRetries) || 20) : 0,
+                          retry_interval: Math.max(15, Number(retryInterval) || 25),
+                        }
+                      : {
+                          gpu,
+                          mode,
+                          account_id: colabAccount,
+                          gpu_strategy: gpuStrategy,
+                          fallback_gpus: gpuStrategy === 'fallback' ? effectiveFallbackGpus : undefined,
+                          min_vram_gb: gpuStrategy === 'fallback' ? Number(minVramGb) || 0 : 0,
+                          auto_retry: Boolean(autoRetry),
+                          max_retries: autoRetry ? Math.max(1, Number(maxRetries) || 20) : 0,
+                          retry_interval: Math.max(15, Number(retryInterval) || 30),
+                          high_ram: highRamSupported ? Boolean(highRam) : undefined,
+                        },
+                  )
                 }
-                disabled={!canStart || !gpu || !!busy || switchingAccount}
+                disabled={
+                  !canStart ||
+                  !!busy ||
+                  switchingAccount ||
+                  (gpuStrategy === 'race'
+                    ? configuredColabAccounts.length < 2 || raceTargets.length < 2
+                    : !gpu)
+                }
               >
                 <Power size={17} />
-                {busy === 'start' ? '正在申请…' : uncertain ? '正在确认状态…' : autoRetry ? '开始抢卡开机' : '申请开机'}
+                {busy === 'start'
+                  ? '正在申请…'
+                  : uncertain
+                    ? '正在确认状态…'
+                    : gpuStrategy === 'race'
+                      ? `开始 ${Math.max(2, raceTargets.length)} 账号并发抢卡`
+                      : autoRetry
+                        ? '开始抢卡开机'
+                        : '申请开机'}
               </Button>
             )}
             {active && (
               <Button
                 onClick={() => {
-                  if (isWaitingCapacity || confirm('关闭机器将中断运行中的任务，确定关闭？')) action('stop');
+                  if (isWaitingCapacity || isLiveRacing || confirm('关闭机器将中断运行中的任务，确定关闭？')) action('stop');
                 }}
                 disabled={!!busy || uncertain}
               >
                 <Power size={17} />
-                {busy === 'stop' ? '正在停止…' : isWaitingCapacity ? '停止抢卡' : '关闭机器'}
+                {busy === 'stop' ? '正在停止…' : isWaitingCapacity || isLiveRacing ? '停止抢卡' : '关闭机器'}
               </Button>
             )}
             {needsReset && (

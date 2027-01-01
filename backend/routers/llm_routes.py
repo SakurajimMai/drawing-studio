@@ -19,7 +19,12 @@ async def llm_presets():
 
 @router.get('/api/llm/runtime')
 async def llm_runtime_status():
-    return await get_main()._get_llm_runtime().status()
+    state = await get_main()._get_llm_runtime().status()
+    state.setdefault(
+        'account_id',
+        state.get('colab_account') or state.get('active_colab_account') or 'default',
+    )
+    return state
 
 
 @router.get('/api/llm/runtime/gpus')
